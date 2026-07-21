@@ -10,6 +10,10 @@ logger = logging.getLogger(__name__)
 
 _SCOPED_TOOLS = {"read_code_snippet", "list_code_files"}
 
+MAX_CONTEXT_NOTES = 15
+MAX_NOTE_CHARS = 300
+
+
 MANDATORY_FILE_PATTERNS = [
     "*settings*", "*config*",
     "*auth*", "*login*", "*password*", "*credential*",
@@ -155,10 +159,28 @@ class SecurityAgent:
         self._max_iterations = max_iterations
         self._audit_adapter = audit_adapter
         self._tracer = tracer
+        self._context_notes: list[str] = []
 
     def _trace(self, event: str, **fields) -> None:
         if self._tracer is not None:
             self._tracer.record(event, **fields)
+
+    @property
+    def context_notes(self) -> list[str]:
+        return list(self._context_notes)
+
+    def _handle_note_context(self, args: dict) -> tuple[str, bool]:
+        note = (args.get("note") or "").strip()
+        if not note:
+            return "note_context requiere el parámetro 'note' (no puede estar vacío).", False
+        if len(self._context_notes) >= MAX_CONTEXT_NOTES:
+            return (f"Límite de {MAX_CONTEXT_NOTES} notas de contexto alcanzado para "
+                    "esta corrida — esta nota no se registró."), False
+        if len(note) > MAX_NOTE_CHARS:
+            note = note[:MAX_NOTE_CHARS] + "…"
+        self._context_notes.append(note)
+        return "Nota registrada.", True
+
 
     def _prefetch_mandatory_files(self, code_directory: Optional[str]) -> str:
         if code_directory is None:
@@ -215,9 +237,12 @@ class SecurityAgent:
     def run(self, scope: ScanScope, on_progress: Optional[Callable[[str], None]] = None,
             on_iteration: Optional[Callable[[int, list[dict]], None]] = None,
             project_context: str = "", accepted_findings: str = "") -> tuple[str, TokenUsage]:
+        self._context_notes = []
+
         def notify(message: str) -> None:
             if on_progress:
                 on_progress(message)
+
 
         initial = _PROMPT.format(
             host=scope.target_host,
@@ -284,27 +309,31 @@ class SecurityAgent:
 
             for tc in response.tool_calls:
                 name, args = tc["name"], tc.get("args", {})
-                if name in _SCOPED_TOOLS and scope.code_directory:
-                    # Confinamiento de seguridad: nunca confiar en un code_directory
-                    # que el LLM pudiera intentar inyectar por su cuenta — siempre se
-                    # sobreescribe con el scope real de la corrida.
-                    args = {**args, "code_directory": scope.code_directory}
-                notify(f"Ejecutando {name}...")
-                tool = self._registry.get(name)
-                success = False
-                metadata = {}
-                if tool is None:
-                    content = f"Herramienta '{name}' no disponible."
-                    logger.warning(content)
+                if name == "note_context":
+                    content, success = self._handle_note_context(args)
+                    metadata = {}
                 else:
-                    try:
-                        result = tool.execute(**args)
-                        content = result.content
-                        success = result.success
-                        metadata = result.metadata
-                    except Exception as e:
-                        content = f"Error en {name}: {e}"
-                        logger.error(content, exc_info=True)
+                    if name in _SCOPED_TOOLS and scope.code_directory:
+                        # Confinamiento de seguridad: nunca confiar en un code_directory
+                        # que el LLM pudiera intentar inyectar por su cuenta — siempre se
+                        # sobreescribe con el scope real de la corrida.
+                        args = {**args, "code_directory": scope.code_directory}
+                    notify(f"Ejecutando {name}...")
+                    tool = self._registry.get(name)
+                    success = False
+                    metadata = {}
+                    if tool is None:
+                        content = f"Herramienta '{name}' no disponible."
+                        logger.warning(content)
+                    else:
+                        try:
+                            result = tool.execute(**args)
+                            content = result.content
+                            success = result.success
+                            metadata = result.metadata
+                        except Exception as e:
+                            content = f"Error en {name}: {e}"
+                            logger.error(content, exc_info=True)
                 tool_results.append({"name": name, "content": content})
                 self._trace(
                     "tool_result",
@@ -315,6 +344,7 @@ class SecurityAgent:
                     metadata=metadata,
                     content_length=len(content),
                 )
+
 
             messages.append(Message(role="tool", content="", tool_results=tool_results))
 

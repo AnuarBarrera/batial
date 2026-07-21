@@ -692,3 +692,89 @@ def test_prefetch_scopes_list_and_read_calls_to_code_directory():
     agent.run(ScanScope("localhost", code_directory="/tmp/proyecto"))
     list_tool.execute.assert_called_once_with(directory="/tmp/proyecto", code_directory="/tmp/proyecto")
     read_tool.execute.assert_called_once_with(file_path="/tmp/proyecto/settings.py", code_directory="/tmp/proyecto")
+
+
+def test_handle_note_context_records_note():
+    agent = SecurityAgent(adapter=_adapter(), tool_registry={})
+    content, success = agent._handle_note_context({"note": "Corre en un único contenedor Docker."})
+    assert success is True
+    assert content == "Nota registrada."
+    assert agent.context_notes == ["Corre en un único contenedor Docker."]
+
+
+def test_handle_note_context_rejects_empty_note():
+    agent = SecurityAgent(adapter=_adapter(), tool_registry={})
+    content, success = agent._handle_note_context({"note": "   "})
+    assert success is False
+    assert agent.context_notes == []
+
+
+def test_handle_note_context_enforces_max_notes_limit():
+    agent = SecurityAgent(adapter=_adapter(), tool_registry={})
+    for i in range(15):
+        agent._handle_note_context({"note": f"nota {i}"})
+    content, success = agent._handle_note_context({"note": "nota 15"})
+    assert success is False
+    assert "15" in content
+    assert len(agent.context_notes) == 15
+    assert "nota 15" not in agent.context_notes
+
+
+def test_handle_note_context_truncates_long_notes():
+    agent = SecurityAgent(adapter=_adapter(), tool_registry={})
+    content, success = agent._handle_note_context({"note": "x" * 305})
+    assert success is True
+    assert len(agent.context_notes[0]) == 301
+    assert agent.context_notes[0].endswith("…")
+
+
+def test_context_notes_reset_when_run_is_called_again():
+    adapter = _adapter(
+        Message(role="assistant", content="Sistema seguro."),
+        Message(role="assistant", content="Auditado."),
+    )
+    agent = SecurityAgent(adapter=adapter, tool_registry={})
+    agent._handle_note_context({"note": "nota de una corrida anterior"})
+    assert agent.context_notes == ["nota de una corrida anterior"]
+    agent.run(ScanScope("localhost"))
+    assert agent.context_notes == []
+
+
+def test_run_dispatches_note_context_without_hitting_registry():
+    adapter = _adapter(
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "note_context", "args": {"note": "Corre en un único contenedor Docker, ambiente de desarrollo."}},
+        ]),
+        Message(role="assistant", content="Listo."),
+        Message(role="assistant", content="Auditado."),
+    )
+    agent = SecurityAgent(adapter=adapter, tool_registry={})  # registry vacío a propósito
+    agent.run(ScanScope("localhost"))
+    assert agent.context_notes == ["Corre en un único contenedor Docker, ambiente de desarrollo."]
+    second_call_messages = adapter.chat.call_args_list[1][0][0]
+    tool_message = second_call_messages[-1]
+    assert tool_message.tool_results == [{"name": "note_context", "content": "Nota registrada."}]
+
+
+def test_agent_traces_note_context_tool_result():
+    adapter = _adapter(
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "note_context", "args": {"note": "Ambiente de desarrollo."}},
+        ]),
+        Message(role="assistant", content="Listo."),
+        Message(role="assistant", content="Auditado."),
+    )
+    tracer = MagicMock()
+    agent = SecurityAgent(adapter=adapter, tool_registry={}, tracer=tracer)
+    agent.run(ScanScope("localhost"))
+    tracer.record.assert_any_call(
+        "tool_result",
+        iteration=1,
+        name="note_context",
+        args={"note": "Ambiente de desarrollo."},
+        success=True,
+        metadata={},
+        content_length=len("Nota registrada."),
+    )
+
+
