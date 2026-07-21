@@ -220,3 +220,86 @@ def test_scan_uses_custom_patch_dir(
     assert result.exit_code == 0, result.output
     args, kwargs = mock_write_patches.call_args
     assert args[1] == custom_dir
+
+
+@patch("cybersec.cli.check_preconditions", return_value=[])
+@patch("cybersec.cli.get_registry", return_value={})
+@patch("cybersec.cli._build_adapter")
+@patch("cybersec.cli.SecurityAgent")
+@patch("cybersec.cli.write_context_notes", return_value="/tmp/proyecto/.cybersec-context.md")
+def test_scan_writes_context_notes_file_when_code_dir_given(
+    mock_write_context_notes, mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check, tmp_path
+):
+    mock_agent = MagicMock()
+    from cybersec.domain.llm_adapter import TokenUsage
+    mock_agent.run.return_value = (
+        "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
+        TokenUsage(),
+    )
+    mock_agent.context_notes = ["Corre en un único contenedor Docker."]
+    mock_agent_cls.return_value = mock_agent
+
+    from cybersec.cli import cli
+    runner = CliRunner()
+    result = runner.invoke(cli, ["scan", "--code-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    mock_write_context_notes.assert_called_once_with(str(tmp_path), ["Corre en un único contenedor Docker."])
+    assert "Contexto detectado: /tmp/proyecto/.cybersec-context.md" in result.output
+
+
+@patch("cybersec.cli.check_preconditions", return_value=[])
+@patch("cybersec.cli.get_registry", return_value={})
+@patch("cybersec.cli._build_adapter")
+@patch("cybersec.cli.SecurityAgent")
+@patch("cybersec.cli.write_context_notes", return_value=None)
+def test_scan_does_not_write_context_notes_without_code_dir(
+    mock_write_context_notes, mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check
+):
+    mock_agent = MagicMock()
+    from cybersec.domain.llm_adapter import TokenUsage
+    mock_agent.run.return_value = (
+        "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
+        TokenUsage(),
+    )
+    mock_agent.context_notes = []
+    mock_agent_cls.return_value = mock_agent
+
+    from cybersec.cli import cli
+    runner = CliRunner()
+    result = runner.invoke(cli, ["scan"])
+
+    assert result.exit_code == 0, result.output
+    mock_write_context_notes.assert_called_once_with(None, [])
+    assert "Contexto detectado" not in result.output
+
+
+@patch("cybersec.cli.check_preconditions", return_value=[])
+@patch("cybersec.cli.get_registry", return_value={})
+@patch("cybersec.cli._build_adapter")
+@patch("cybersec.cli.SecurityAgent")
+@patch("cybersec.cli.PatchProposer")
+@patch("cybersec.cli.write_patch_files", return_value={})
+@patch("cybersec.cli.write_context_notes", return_value="/tmp/x/.cybersec-context.md")
+def test_scan_passes_context_notes_to_patch_proposer(
+    mock_write_context_notes, mock_write_patches, mock_patch_proposer_cls,
+    mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check, tmp_path
+):
+    mock_agent = MagicMock()
+    from cybersec.domain.llm_adapter import TokenUsage
+    mock_agent.run.return_value = (
+        "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
+        TokenUsage(),
+    )
+    mock_agent.context_notes = ["Corre en un único contenedor Docker."]
+    mock_agent_cls.return_value = mock_agent
+    mock_proposer = MagicMock()
+    mock_patch_proposer_cls.return_value = mock_proposer
+
+    from cybersec.cli import cli
+    runner = CliRunner()
+    result = runner.invoke(cli, ["scan", "--code-dir", str(tmp_path), "--propose-patches"])
+
+    assert result.exit_code == 0, result.output
+    _, kwargs = mock_proposer.propose_all.call_args
+    assert kwargs["context_notes"] == "- Corre en un único contenedor Docker."
