@@ -51,3 +51,23 @@ def load_exceptions(code_directory: str | None, exceptions_file: str | None) -> 
         "No lo incluyas en PRÓXIMOS PASOS.\n\n"
         + "\n\n".join(sections)
     )
+
+
+CONTEXT_NOTES_FILENAME = ".cybersec-context.md"
+
+
+def format_context_notes(notes: list[str]) -> str:
+    return "\n".join(f"- {note}" for note in notes)
+
+
+def write_context_notes(code_directory: str | None, notes: list[str]) -> str | None:
+    if not code_directory:
+        return None
+    path = Path(code_directory) / CONTEXT_NOTES_FILENAME
+    body = format_context_notes(notes) if notes else "(sin notas registradas en esta corrida)"
+    content = (
+        "<!-- Generado automáticamente por cybersec scan. Se sobreescribe en cada corrida. -->\n"
+        "# Contexto detectado por el agente\n\n" + body + "\n"
+    )
+    path.write_text(content, encoding="utf-8")
+    return str(path)
