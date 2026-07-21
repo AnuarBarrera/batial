@@ -12,7 +12,7 @@ _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$")
 
 _PATCH_PROMPT = """Eres un ingeniero de seguridad senior. Genera un parche para
 corregir la siguiente vulnerabilidad, aplicable con 'git apply'.
-
+{context_block}
 Hallazgo:
   Título: {title}
   Severidad: {severity}
@@ -93,13 +93,15 @@ class PatchProposer:
         self._adapter = adapter
         self._registry = tool_registry
 
-    def propose_all(self, findings: list[Finding], code_directory: str) -> None:
+    def propose_all(self, findings: list[Finding], code_directory: str,
+                     context_notes: str = "") -> None:
         for finding in findings:
             if finding.status == "accepted" or not finding.file_path:
                 continue
-            self._propose_one(finding, code_directory)
+            self._propose_one(finding, code_directory, context_notes)
 
-    def _propose_one(self, finding: Finding, code_directory: str) -> None:
+    def _propose_one(self, finding: Finding, code_directory: str,
+                      context_notes: str = "") -> None:
         full_path = self._resolve_path(finding.file_path, code_directory)
         if full_path is None:
             finding.patch_status = "not_applicable"
@@ -116,7 +118,13 @@ class PatchProposer:
                 finding.patch_status = "not_applicable"
                 return
 
+            context_block = (
+                "\nContexto del proyecto (no asumas otra arquitectura o entorno):\n"
+                + context_notes + "\n"
+                if context_notes else ""
+            )
             prompt = _PATCH_PROMPT.format(
+                context_block=context_block,
                 title=finding.title, severity=finding.severity,
                 evidence=finding.evidence, recommendation=finding.recommendation,
                 file_path=finding.file_path, file_content=result.content,
