@@ -1,5 +1,8 @@
 import pytest
-from cybersec.application.context_loader import load_project_context, load_exceptions, MAX_CHARS_PER_FILE
+from cybersec.application.context_loader import (
+    load_project_context, load_exceptions, MAX_CHARS_PER_FILE,
+    format_context_notes, write_context_notes, CONTEXT_NOTES_FILENAME,
+)
 
 
 def test_load_project_context_returns_empty_when_no_dir():
@@ -70,3 +73,39 @@ def test_load_exceptions_merges_both_sources(tmp_path):
 
 def test_load_exceptions_returns_empty_when_files_missing(tmp_path):
     assert load_exceptions(str(tmp_path), str(tmp_path / "no-existe.md")) == ""
+
+
+def test_format_context_notes_returns_empty_string_for_no_notes():
+    assert format_context_notes([]) == ""
+
+
+def test_format_context_notes_formats_bullets():
+    result = format_context_notes(["Corre en Docker.", "Ambiente de desarrollo."])
+    assert result == "- Corre en Docker.\n- Ambiente de desarrollo."
+
+
+def test_write_context_notes_returns_none_without_code_directory():
+    assert write_context_notes(None, ["nota"]) is None
+
+
+def test_write_context_notes_writes_placeholder_when_no_notes(tmp_path):
+    path = write_context_notes(str(tmp_path), [])
+    assert path == str(tmp_path / CONTEXT_NOTES_FILENAME)
+    content = (tmp_path / CONTEXT_NOTES_FILENAME).read_text()
+    assert "sin notas registradas en esta corrida" in content
+
+
+def test_write_context_notes_writes_bullets_and_returns_path(tmp_path):
+    path = write_context_notes(str(tmp_path), ["Corre en Docker.", "Ambiente de desarrollo."])
+    assert path == str(tmp_path / CONTEXT_NOTES_FILENAME)
+    content = (tmp_path / CONTEXT_NOTES_FILENAME).read_text()
+    assert "- Corre en Docker." in content
+    assert "- Ambiente de desarrollo." in content
+
+
+def test_write_context_notes_overwrites_previous_content(tmp_path):
+    write_context_notes(str(tmp_path), ["nota vieja"])
+    write_context_notes(str(tmp_path), [])
+    content = (tmp_path / CONTEXT_NOTES_FILENAME).read_text()
+    assert "nota vieja" not in content
+    assert "sin notas registradas en esta corrida" in content
