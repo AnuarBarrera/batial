@@ -15,8 +15,14 @@ def test_get_unknown_tool_returns_none():
 
 def test_tool_schemas_structure():
     schemas = get_tool_schemas()
-    assert {s["name"] for s in schemas} == EXPECTED_TOOLS
+    assert {s["name"] for s in schemas} == EXPECTED_TOOLS | {"note_context"}
     for s in schemas:
         assert "name" in s
         assert "description" in s
         assert "parameters" in s
+
+
+def test_note_context_present_in_schemas_but_not_registry():
+    schema_names = {s["name"] for s in get_tool_schemas()}
+    assert "note_context" in schema_names
+    assert "note_context" not in get_registry()

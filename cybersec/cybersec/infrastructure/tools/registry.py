@@ -58,6 +58,19 @@ TOOL_SCHEMAS = [
             "directory": {"type": "string", "description": "Ruta absoluta al directorio de código a analizar", "required": True},
         },
     },
+    {
+        "name": "note_context",
+        "description": "Registra un hecho de contexto del proyecto relevante para el "
+                        "análisis o para parches futuros (ej. arquitectura real: "
+                        "monolito/microservicios/contenedor único, ambiente: desarrollo/"
+                        "producción, forma de despliegue: Docker/systemd/bare metal). "
+                        "Úsala cuando descubras algo que, de no quedar anotado, podría "
+                        "hacer que un hallazgo o un parche asuma un contexto incorrecto. "
+                        "No la uses para hallazgos de seguridad — esos van en HALLAZGOS_JSON.",
+        "parameters": {
+            "note": {"type": "string", "description": "Hecho de contexto, breve y concreto (una oración)", "required": True},
+        },
+    },
 ]
 
 _REGISTRY = None
