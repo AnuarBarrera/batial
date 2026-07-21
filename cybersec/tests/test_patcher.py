@@ -217,3 +217,25 @@ def test_propose_all_corrects_malformed_hunk_header_from_llm(tmp_path):
     PatchProposer(adapter, {"read_code_snippet": _read_tool()}).propose_all([finding], str(tmp_path))
     assert finding.patch_status == "proposed"
     assert "@@ -1,1 +1,1 @@" in finding.patch_diff
+
+
+def test_propose_all_includes_context_notes_in_prompt_when_provided(tmp_path):
+    (tmp_path / "auth.py").write_text("password = '123'")
+    finding = Finding("F001", "X", "Critical", "e", "r", file_path="auth.py")
+    adapter = _adapter(response_content=_json_response(diff="--- a/x\n+++ b/x", explanation="ok"))
+    PatchProposer(adapter, {"read_code_snippet": _read_tool()}).propose_all(
+        [finding], str(tmp_path), context_notes="- Corre en un único contenedor Docker.",
+    )
+    sent_prompt = adapter.chat.call_args[0][0][0].content
+    assert "Corre en un único contenedor Docker." in sent_prompt
+    assert "Contexto del proyecto" in sent_prompt
+
+
+def test_propose_all_prompt_omits_context_block_when_notes_empty(tmp_path):
+    (tmp_path / "auth.py").write_text("password = '123'")
+    finding = Finding("F001", "X", "Critical", "e", "r", file_path="auth.py")
+    adapter = _adapter(response_content=_json_response(diff="--- a/x\n+++ b/x", explanation="ok"))
+    PatchProposer(adapter, {"read_code_snippet": _read_tool()}).propose_all([finding], str(tmp_path))
+    sent_prompt = adapter.chat.call_args[0][0][0].content
+    assert "Contexto del proyecto" not in sent_prompt
+
