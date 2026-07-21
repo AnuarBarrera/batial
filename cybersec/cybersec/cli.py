@@ -9,7 +9,9 @@ from cybersec.infrastructure.preconditions import check_preconditions
 from cybersec.infrastructure.tools.registry import get_registry
 from cybersec.infrastructure.tracing import RunTracer
 from cybersec.application.agent import SecurityAgent
-from cybersec.application.context_loader import load_project_context, load_exceptions
+from cybersec.application.context_loader import (
+    load_project_context, load_exceptions, write_context_notes, format_context_notes,
+)
 from cybersec.application.report import ReportGenerator, format_report_text
 from cybersec.application.patcher import PatchProposer, write_patch_files
 
@@ -210,10 +212,17 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
 
     report = ReportGenerator().from_agent_output(agent_text=analysis_text, scope=scope)
 
+    context_notes_path = write_context_notes(code_dir, agent.context_notes)
+    if context_notes_path:
+        click.echo(f"Contexto detectado: {context_notes_path}")
+
     patch_paths = {}
     if propose_patches:
         patch_adapter = audit_llm or llm
-        PatchProposer(patch_adapter, registry).propose_all(report.findings, code_dir)
+        context_notes_text = format_context_notes(agent.context_notes)
+        PatchProposer(patch_adapter, registry).propose_all(
+            report.findings, code_dir, context_notes=context_notes_text,
+        )
         patch_paths = write_patch_files(report.findings, patch_dir or "./patches")
 
     report_text = format_report_text(report, patch_paths=patch_paths)
