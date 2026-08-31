@@ -24,6 +24,13 @@ Archivo afectado ({file_path}):
 {file_content}
 ```
 
+Si el archivo afectado es un manifiesto de dependencias (requirements.txt,
+package.json, etc.) y el fix implica subir la versión de un paquete, revisa
+el resto del archivo por techos de versión (<, <=) en otras líneas que
+dependan del paquete que vas a subir, y ajusta esas líneas también si es
+necesario para que el archivo siga siendo instalable — no generes un parche
+que deje el manifiesto en un estado con dependencias incompatibles entre sí.
+
 Responde ÚNICAMENTE con un bloque ```json con un objeto con las claves:
 - "diff": el parche completo en formato unified diff (git diff estándar,
   con headers "--- a/{file_path}" y "+++ b/{file_path}"), listo para

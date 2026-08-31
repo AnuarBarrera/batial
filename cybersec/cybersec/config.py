@@ -16,6 +16,7 @@ ANTHROPIC_VERTEX_MODEL: str = os.getenv("ANTHROPIC_VERTEX_MODEL", "claude-sonnet
 ANTHROPIC_VERTEX_AUDIT_MODEL: str = os.getenv("ANTHROPIC_VERTEX_AUDIT_MODEL", "claude-sonnet-4-5")
 OPENAI_COMPAT_BASE_URL: str = os.getenv("OPENAI_COMPAT_BASE_URL", "")
 OPENAI_COMPAT_MODEL: str = os.getenv("OPENAI_COMPAT_MODEL", "Qwen/Qwen2.5-Coder-14B-Instruct")
+OPENAI_COMPAT_API_KEY: str = os.getenv("OPENAI_COMPAT_API_KEY", "")
 MAILGUN_API_KEY: str = os.getenv("MAILGUN_API_KEY", "")
 MAILGUN_SENDER_EMAIL: str = os.getenv("MAILGUN_SENDER_EMAIL", "")
 MAILGUN_DOMAIN: str = os.getenv("MAILGUN_DOMAIN", "")

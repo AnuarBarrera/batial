@@ -58,6 +58,33 @@ def test_invalid_json_returns_error(mock_run):
 
 
 @patch("cybersec.infrastructure.tools.static_analyzer.subprocess.run")
+def test_annotates_untracked_files_in_git_repo(mock_run, tmp_path):
+    (tmp_path / "tracked.py").write_text("x = 1")
+    (tmp_path / "scratch.py").write_text("y = 2")
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "bandit":
+            results = [
+                {"filename": str(tmp_path / "tracked.py"), "issue_severity": "LOW", "test_id": "B311",
+                 "test_name": "blacklist", "issue_text": "y", "line_number": 1},
+                {"filename": str(tmp_path / "scratch.py"), "issue_severity": "LOW", "test_id": "B311",
+                 "test_name": "blacklist", "issue_text": "y", "line_number": 1},
+            ]
+            return MagicMock(returncode=1, stdout=json.dumps({"results": results}), stderr="")
+        if cmd[0] == "git":
+            return MagicMock(returncode=0, stdout="tracked.py\n", stderr="")
+        raise AssertionError(f"comando inesperado: {cmd}")
+
+    mock_run.side_effect = fake_run
+    r = StaticAnalyzerTool().execute(directory=str(tmp_path))
+    assert r.success is True
+    tracked_line = next(l for l in r.content.splitlines() if "tracked.py" in l)
+    scratch_line = next(l for l in r.content.splitlines() if "scratch.py" in l)
+    assert "NO TRACKEADO" not in tracked_line
+    assert "NO TRACKEADO" in scratch_line
+
+
+@patch("cybersec.infrastructure.tools.static_analyzer.subprocess.run")
 def test_truncates_results_beyond_max(mock_run):
     results = [
         {"filename": f"f{i}.py", "issue_severity": "LOW", "test_id": "B311",

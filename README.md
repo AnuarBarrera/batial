@@ -18,11 +18,12 @@ Usuario define scope → LLM decide tools → Tools corren en local → LLM gene
 |---|---|
 | `scan_ports` | Wrapper de nmap — top 1000 puertos TCP, detecta servicios sensibles expuestos (MySQL, Redis, VNC, etc.) |
 | `analyze_logs` | Parsea auth.log, syslog, nginx/apache — detecta brute force SSH, IPs repetidas, errores 5xx |
-| `check_dependencies` | Verifica paquetes pip/npm contra CVEs conocidos con `pip-audit` y `npm audit` |
-| `list_code_files` | Lista archivos de código en un directorio (recursivo, excluye .git/node_modules/venv/etc.) |
+| `check_dependencies` | Verifica paquetes pip/npm contra CVEs conocidos con `pip-audit` y `npm audit`, escopado a los manifiestos (`requirements*.txt`, `package.json`) encontrados dentro de `--code-dir` — nunca al entorno del propio escáner |
+| `list_code_files` | Lista archivos de código en un directorio (recursivo, excluye .git/node_modules/venv/.superpowers/etc.) |
 | `read_code_snippet` | Lee archivos de código fuente (.py, .js, .ts, .go, .sh, .env, .yaml…) para análisis estático |
 | `check_configs` | Revisa sshd_config, permisos de /etc/passwd y /etc/shadow, estado del firewall (ufw/iptables) |
-| `scan_code_security` | Análisis estático determinista con `bandit` — secretos hardcodeados, funciones peligrosas (eval/exec, shell=True), criptografía débil, SQL injection, etc. |
+| `scan_code_security` | Análisis estático determinista con `bandit` — secretos hardcodeados, funciones peligrosas (eval/exec, shell=True), criptografía débil, SQL injection, etc. Marca los hallazgos en archivos no trackeados en git (scratch/gitignorados) |
+| `note_context` | El LLM la usa para anotar hechos de arquitectura/entorno descubiertos durante el análisis (Docker vs. microservicios, dev vs. producción) que deberían influir en hallazgos y parches posteriores |
 
 ---
 
@@ -36,9 +37,9 @@ cybersec/
 │   │                         # y PatchProposer (Fase 2a — propuesta de parche)
 │   └── infrastructure/
 │       ├── adapters/         # GeminiAdapter, OpenAICompatAdapter, AnthropicVertexAdapter
-│       ├── tools/            # Las 7 herramientas de análisis
+│       ├── tools/            # Las 8 herramientas de análisis
 │       └── notifiers/        # MailgunNotifier (email)
-├── tests/                    # 223 tests con pytest
+├── tests/                    # 259 tests con pytest
 ├── .env.example
 ├── requirements.txt
 └── pytest.ini
@@ -73,6 +74,23 @@ El LLM decide los argumentos de cada tool call de forma autónoma dentro del loo
 
 - **`read_code_snippet` / `list_code_files`** solo pueden leer/listar rutas dentro de `--code-dir`. `SecurityAgent` inyecta el directorio de scope en cada llamada — sobrescribiendo cualquier valor que el propio LLM intente pasar — y ambas tools rechazan cualquier ruta que no resuelva dentro de ese directorio.
 - **`scan_ports`** valida que `host` sea un hostname/IP/CIDR/IPv6 válido antes de construir el comando de nmap, evitando argument injection (`--script=vuln`, `-oN /ruta/archivo`) si el valor llega manipulado.
+
+---
+
+## Notas de contexto dinámico
+
+El loop agéntico corre en una sola pasada — no acumula entendimiento del proyecto entre iteraciones más allá de lo que cabe en la ventana de contexto. En la práctica, eso llevó a un caso real de patch incorrecto: un hallazgo de "servicio expuesto en 0.0.0.0" propuso bindear a `127.0.0.1` sin saber que ese servicio corría en un contenedor Docker separado y se llamaba por nombre de servicio, no por localhost — el patch habría roto la comunicación entre contenedores.
+
+`note_context` es una tool que el LLM puede llamar en cualquier momento del análisis para registrar un hecho de arquitectura o entorno que cambiaría una decisión posterior (single-container Docker vs. microservicios, ambiente de desarrollo vs. producción, cómo se comunican los servicios internos). El prompt instruye usarla explícitamente para esto — nunca para hallazgos de seguridad, que van en `HALLAZGOS_JSON`.
+
+- Máximo 15 notas por corrida, 300 caracteres cada una (se trunca si excede).
+- Se escriben en `{code-dir}/.cybersec-context.md`, sobrescrito en cada corrida — no se acumulan ni se leen como input de corridas anteriores.
+- Las notas de la corrida actual se inyectan automáticamente al prompt de `PatchProposer` cuando se usa `--propose-patches`, para que el parche generado no asuma un contexto incorrecto.
+
+```bash
+python3 -m cybersec scan --code-dir /ruta/proyecto --propose-patches
+# → Contexto detectado: /ruta/proyecto/.cybersec-context.md
+```
 
 ---
 
@@ -119,9 +137,10 @@ ANTHROPIC_VERTEX_PROJECT=tu-proyecto-gcp
 ANTHROPIC_VERTEX_REGION=us-east5
 ANTHROPIC_VERTEX_MODEL=claude-sonnet-4-5
 
-# LLM — OpenAI-compatible (vLLM propio, Ollama, Groq, Together…)
+# LLM — OpenAI-compatible (vLLM propio, Ollama, Groq, Together, OpenRouter…)
 OPENAI_COMPAT_BASE_URL=http://tu-servidor:8000
 OPENAI_COMPAT_MODEL=Qwen/Qwen2.5-Coder-14B-Instruct
+OPENAI_COMPAT_API_KEY=
 
 # Email — Mailgun
 MAILGUN_API_KEY=tu_api_key
@@ -285,6 +304,8 @@ python3 -m cybersec scan --code-dir /ruta/proyecto --propose-patches --patch-dir
 - Solo reciben parche los hallazgos con un archivo identificado por el LLM y que no estén formalmente aceptados — hallazgos de red o logs quedan fuera de alcance (Fase 2 no toca infraestructura, solo código).
 - Un fallo generando el parche de un hallazgo puntual (archivo no encontrado, respuesta inválida del LLM) nunca afecta a los demás — cada propuesta es independiente.
 - Los headers de hunk (`@@ -a,b +c,d @@`) se recalculan de forma determinística a partir del cuerpo real del diff en vez de confiar en el conteo del LLM, que se equivoca con frecuencia en hunks largos — antes de este fix, alrededor de la mitad de los parches generados eran rechazados por `git apply` (`corrupt patch`) pese a que el contenido del cambio era correcto.
+- El prompt recibe las notas de [contexto dinámico](#notas-de-contexto-dinámico) de la corrida (arquitectura, ambiente) para no asumir un contexto incorrecto.
+- Si el hallazgo es un bump de versión en un manifiesto de dependencias (`requirements.txt`, `package.json`), el prompt instruye revisar el resto del archivo por techos de versión (`<`, `<=`) de otros paquetes que dependan del que se va a subir, para no dejar el manifiesto en un estado no instalable.
 
 ```
 PARCHES PROPUESTOS
@@ -339,7 +360,7 @@ source venv/bin/activate
 pytest -v
 ```
 
-223 tests cubriendo domain, tools, adapters, agent loop, pre-fetch, reporte y generación de parches (Fase 2a).
+259 tests cubriendo domain, tools, adapters, agent loop, pre-fetch, notas de contexto, reporte y generación de parches (Fase 2a).
 
 ---
 
@@ -367,7 +388,18 @@ python3 -m cybersec scan --adapter anthropic-vertex --model claude-sonnet-4-6
 
 ### OpenAI-compatible
 
-Apunta a cualquier servidor con endpoint `/v1/chat/completions`: vLLM propio en GCP, Ollama en local, Groq, Together AI, OpenRouter. Requiere `OPENAI_COMPAT_BASE_URL` y `OPENAI_COMPAT_MODEL`.
+Apunta a cualquier servidor con endpoint `/v1/chat/completions`: vLLM propio en GCP, Ollama en local, Groq, Together AI, OpenRouter. Requiere `OPENAI_COMPAT_BASE_URL` y `OPENAI_COMPAT_MODEL`; `OPENAI_COMPAT_API_KEY` es opcional (necesaria para backends que la exigen, como OpenRouter).
+
+```bash
+# Ejemplo con OpenRouter
+OPENAI_COMPAT_BASE_URL=https://openrouter.ai/api
+OPENAI_COMPAT_MODEL=anthropic/claude-3.5-sonnet
+OPENAI_COMPAT_API_KEY=sk-or-...
+
+python3 -m cybersec scan --adapter openai --code-dir /ruta/proyecto
+```
+
+`OPENAI_COMPAT_BASE_URL` acepta el `base_url` con o sin el sufijo `/v1` (algunos proveedores lo incluyen en la URL que dan por defecto) — el adapter lo normaliza para no duplicar la ruta.
 
 **Setup en producción:** instancia GCP L4 con vLLM + Qwen2.5-Coder 14B (~$0.70/hr on-demand). Los datos del cliente viajan solo a tu instancia privada.
 
@@ -393,4 +425,6 @@ Fase 2a (propuesta de parche) completa y validada contra el mismo tipo de proyec
 
 El explorador corre con `temperature=0.0`/`top_k=1` por defecto (validado empíricamente: reduce la varianza de hallazgos entre corridas frente al muestreo por defecto del modelo, aunque no la elimina del todo — el techo de determinismo real de las APIs de LLM alojadas parece estar ahí).
 
-Resultados típicos: 4-10 hallazgos por corrida según el proyecto, ~220-420K tokens con gemini-3.5-flash/gemini-3.1-pro-preview (~$0.02-0.03 USD/scan), 5-9 iteraciones de las 15 disponibles. 223/223 tests pasando.
+Resultados típicos: 4-10 hallazgos por corrida según el proyecto, ~220-420K tokens con gemini-3.5-flash/gemini-3.1-pro-preview (~$0.02-0.03 USD/scan), 5-9 iteraciones de las 15 disponibles. 259/259 tests pasando.
+
+Validado además con un ciclo de auditoría externa: una corrida real con `check_dependencies` sin escopar a `--code-dir` mezcló paquetes npm/pip de otro proyecto del mismo host con los del target — corregido escopando la tool a los manifiestos dentro de `--code-dir`. La corrida siguiente contra el mismo proyecto dio 8/8 hallazgos de dependencias reales (confirmados reconstruyendo la imagen Docker desde cero y corriendo la suite completa del proyecto analizado), sin contaminación cruzada.

@@ -47,6 +47,21 @@ def test_build_adapter_passes_top_p_top_k_to_gemini(mock_gemini_adapter, mock_co
     )
 
 
+@patch("cybersec.cli.config")
+@patch("cybersec.infrastructure.adapters.openai_compat.OpenAICompatAdapter")
+def test_build_adapter_passes_api_key_to_openai_compat(mock_openai_adapter, mock_config):
+    mock_config.OPENAI_COMPAT_BASE_URL = "https://openrouter.ai/api"
+    mock_config.OPENAI_COMPAT_MODEL = "openai/gpt-4o"
+    mock_config.OPENAI_COMPAT_API_KEY = "sk-or-fake"
+
+    from cybersec.cli import _build_adapter
+    _build_adapter("openai")
+
+    mock_openai_adapter.assert_called_once_with(
+        base_url="https://openrouter.ai/api", model="openai/gpt-4o", api_key="sk-or-fake",
+    )
+
+
 from click.testing import CliRunner
 
 @patch("cybersec.cli.check_preconditions", return_value=[])

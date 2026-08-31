@@ -101,6 +101,26 @@ def test_initial_prompt_mentions_scan_code_security_tool():
     assert "scan_code_security" in sent_messages[0].content
 
 
+def test_initial_prompt_instructs_note_context_usage():
+    adapter = _adapter(Message(role="assistant", content="Sistema seguro."))
+    SecurityAgent(adapter=adapter, tool_registry={}).run(ScanScope("localhost", code_directory="/tmp/proyecto"))
+    sent_messages = adapter.chat.call_args[0][0]
+    content = sent_messages[0].content
+    assert "note_context" in content
+    content_lower = content.lower()
+    assert "contexto incorrecto" in content_lower
+    assert "hallazgos_json" in content_lower
+
+
+def test_initial_prompt_instructs_verifying_port_ownership_before_attribution():
+    adapter = _adapter(Message(role="assistant", content="Sistema seguro."))
+    SecurityAgent(adapter=adapter, tool_registry={}).run(ScanScope("localhost", code_directory="/tmp/proyecto"))
+    sent_messages = adapter.chat.call_args[0][0]
+    content_lower = sent_messages[0].content.lower()
+    assert "docker-compose" in content_lower
+    assert "otro proyecto" in content_lower
+
+
 def test_initial_prompt_lists_mandatory_security_file_patterns():
     adapter = _adapter(Message(role="assistant", content="Sistema seguro."))
     SecurityAgent(adapter=adapter, tool_registry={}).run(ScanScope("localhost", code_directory="/tmp/proyecto"))
@@ -619,6 +639,19 @@ def test_agent_injects_code_directory_into_read_code_snippet_calls():
     agent = SecurityAgent(adapter=adapter, tool_registry={"read_code_snippet": tool})
     agent.run(ScanScope("localhost", code_directory="/tmp/proyecto"))
     tool.execute.assert_called_once_with(file_path="/tmp/proyecto/app.py", code_directory="/tmp/proyecto")
+
+
+def test_agent_injects_code_directory_into_check_dependencies_calls():
+    adapter = _adapter(
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "check_dependencies", "args": {"package_managers": ["pip"]}},
+        ]),
+        Message(role="assistant", content="Listo."),
+    )
+    tool = _tool("check_dependencies", "sin vulnerabilidades")
+    agent = SecurityAgent(adapter=adapter, tool_registry={"check_dependencies": tool})
+    agent.run(ScanScope("localhost", code_directory="/tmp/proyecto"))
+    tool.execute.assert_called_once_with(package_managers=["pip"], code_directory="/tmp/proyecto")
 
 
 def test_agent_injects_code_directory_into_list_code_files_calls():

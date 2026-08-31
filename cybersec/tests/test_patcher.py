@@ -239,3 +239,15 @@ def test_propose_all_prompt_omits_context_block_when_notes_empty(tmp_path):
     sent_prompt = adapter.chat.call_args[0][0][0].content
     assert "Contexto del proyecto" not in sent_prompt
 
+
+def test_patch_prompt_instructs_checking_version_ceilings_for_manifest_bumps(tmp_path):
+    (tmp_path / "requirements.txt").write_text("pytest==8.4.1\n")
+    finding = Finding("F008", "pytest vulnerable", "High", "e", "r", file_path="requirements.txt")
+    adapter = _adapter(response_content=_json_response(diff="--- a/x\n+++ b/x", explanation="ok"))
+    PatchProposer(adapter, {"read_code_snippet": _read_tool(content="pytest==8.4.1\n")}).propose_all(
+        [finding], str(tmp_path),
+    )
+    sent_prompt = adapter.chat.call_args[0][0][0].content.lower()
+    assert "techo" in sent_prompt or "tope de versión" in sent_prompt
+    assert "manifiesto de dependencias" in sent_prompt
+

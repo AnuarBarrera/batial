@@ -383,6 +383,49 @@ def test_gemini_chat_raises_immediately_on_non_429_client_error(mock_genai, mock
 
 
 @patch("cybersec.infrastructure.adapters.openai_compat.requests.post")
+def test_openai_compat_sends_authorization_header_when_api_key_given(mock_post):
+    mock_post.return_value = MagicMock(
+        json=lambda: {"choices": [{"message": {"role": "assistant", "content": "Hola", "tool_calls": None}}]},
+        raise_for_status=lambda: None,
+    )
+    adapter = OpenAICompatAdapter(base_url="http://localhost:8000", model="Qwen/14B", api_key="sk-test")
+    adapter.chat([Message(role="user", content="Hola")])
+    headers = mock_post.call_args.kwargs["headers"]
+    assert headers["Authorization"] == "Bearer sk-test"
+
+@patch("cybersec.infrastructure.adapters.openai_compat.requests.post")
+def test_openai_compat_omits_authorization_header_without_api_key(mock_post):
+    mock_post.return_value = MagicMock(
+        json=lambda: {"choices": [{"message": {"role": "assistant", "content": "Hola", "tool_calls": None}}]},
+        raise_for_status=lambda: None,
+    )
+    adapter = OpenAICompatAdapter(base_url="http://localhost:8000", model="Qwen/14B")
+    adapter.chat([Message(role="user", content="Hola")])
+    headers = mock_post.call_args.kwargs["headers"]
+    assert "Authorization" not in headers
+
+@patch("cybersec.infrastructure.adapters.openai_compat.requests.post")
+def test_openai_compat_strips_trailing_v1_from_base_url(mock_post):
+    mock_post.return_value = MagicMock(
+        json=lambda: {"choices": [{"message": {"role": "assistant", "content": "Hola", "tool_calls": None}}]},
+        raise_for_status=lambda: None,
+    )
+    adapter = OpenAICompatAdapter(base_url="https://openrouter.ai/api/v1", model="openai/gpt-4o")
+    adapter.chat([Message(role="user", content="Hola")])
+    url = mock_post.call_args.args[0] if mock_post.call_args.args else mock_post.call_args.kwargs.get("url")
+    assert url == "https://openrouter.ai/api/v1/chat/completions"
+
+@patch("cybersec.infrastructure.adapters.openai_compat.requests.post")
+def test_openai_compat_raises_clear_error_when_response_has_no_choices(mock_post):
+    mock_post.return_value = MagicMock(
+        json=lambda: {"error": {"message": "Rate limit exceeded", "code": 429}},
+        raise_for_status=lambda: None,
+    )
+    adapter = OpenAICompatAdapter(base_url="http://localhost:8000", model="Qwen/14B")
+    with pytest.raises(RuntimeError, match="Rate limit exceeded"):
+        adapter.chat([Message(role="user", content="Hola")])
+
+@patch("cybersec.infrastructure.adapters.openai_compat.requests.post")
 def test_openai_compat_returns_tool_call(mock_post):
     mock_post.return_value = MagicMock(
         json=lambda: {"choices": [{"message": {

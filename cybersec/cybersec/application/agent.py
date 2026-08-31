@@ -8,7 +8,7 @@ from cybersec.infrastructure.tools.registry import get_tool_schemas
 
 logger = logging.getLogger(__name__)
 
-_SCOPED_TOOLS = {"read_code_snippet", "list_code_files"}
+_SCOPED_TOOLS = {"read_code_snippet", "list_code_files", "check_dependencies"}
 
 MAX_CONTEXT_NOTES = 15
 MAX_NOTE_CHARS = 300
@@ -90,7 +90,12 @@ Usa todas las herramientas disponibles para cubrir las siguientes áreas:
 
 - Red y sistema: escanea el host con las herramientas de red disponibles.
   Revisa los logs en busca de patrones de ataque, accesos sospechosos o errores
-  de autenticación.
+  de autenticación. El escaneo de puertos es del host completo, no solo del
+  proyecto analizado — antes de atribuir un puerto abierto a este proyecto,
+  verifica que aparezca en su docker-compose.yml o en su código (si hay
+  directorio de código). Si un puerto no corresponde a nada de este proyecto,
+  indícalo explícitamente como posible servicio de otro proyecto en el mismo
+  host en vez de reportarlo como hallazgo de este análisis.
 - Dependencias: ejecuta check_dependencies y examina cada CVE reportado para
   determinar si es explotable en este contexto.
 - Código (si se especifica directorio distinto de "ninguno"):
@@ -109,6 +114,15 @@ Usa todas las herramientas disponibles para cubrir las siguientes áreas:
      léelos para entender la arquitectura y decisiones de diseño antes de concluir.
   4. Por cada resultado de herramienta o archivo leído: evalúa si apunta a nuevas
      áreas que investigar y, si las hay, investígalas antes de concluir.
+  5. Usa SIEMPRE note_context en cuanto descubras un hecho de arquitectura o
+     entorno que, de no quedar anotado, podría hacer que un hallazgo o un
+     parche asuma un contexto incorrecto — por ejemplo: si el proyecto corre
+     en un único contenedor Docker o en microservicios distribuidos, si los
+     servicios internos (docker-compose, mcp_servers, etc.) se comunican por
+     nombre de servicio Docker en vez de localhost/127.0.0.1, o si el ambiente
+     es de desarrollo o de producción. No la uses para hallazgos de seguridad
+     (esos van en HALLAZGOS_JSON) ni para observaciones triviales — solo para
+     hechos que cambiarían la decisión de un parche.
 
 """ + _OUTPUT_FORMAT_INSTRUCTIONS
 

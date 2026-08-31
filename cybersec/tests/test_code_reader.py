@@ -60,6 +60,16 @@ def test_list_code_files_excludes_noise_dirs(tmp_path):
     assert ".git" not in r.content
 
 
+def test_list_code_files_excludes_superpowers_dir(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("x = 1")
+    (tmp_path / ".superpowers").mkdir()
+    (tmp_path / ".superpowers" / "scratch.py").write_text("x = 1")
+    r = ListCodeFilesTool().execute(directory=str(tmp_path))
+    assert "main.py" in r.content
+    assert ".superpowers" not in r.content
+
+
 def test_list_code_files_includes_env_dotfile(tmp_path):
     (tmp_path / "app.py").write_text("x = 1")
     (tmp_path / ".env").write_text("API_KEY=secret")

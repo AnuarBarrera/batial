@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from cybersec.domain.tools import BaseTool, ToolResult
 from .code_reader import EXCLUDED_DIRS
@@ -7,6 +8,17 @@ _EXCLUDE_PATTERN = ",".join(f"*/{d}/*" for d in sorted(EXCLUDED_DIRS))
 _SEVERITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 _SEVERITY_ICONS = {"HIGH": "🔴", "MEDIUM": "🟠", "LOW": "🟡"}
 MAX_RESULTS = 25
+
+
+def _tracked_files(directory: str) -> set | None:
+    try:
+        p = subprocess.run(["git", "-C", directory, "ls-files", "."],
+                            capture_output=True, text=True, timeout=15)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode != 0:
+        return None
+    return set(p.stdout.splitlines())
 
 
 class StaticAnalyzerTool(BaseTool):
@@ -52,14 +64,21 @@ class StaticAnalyzerTool(BaseTool):
             f"{sev}: {n}" for sev, n in sorted(counts.items(), key=lambda kv: _SEVERITY_ORDER.get(kv[0], 3))
         )
 
+        tracked = _tracked_files(directory)
+
         lines = [f"bandit — {len(results)} hallazgo(s) en {directory} ({summary}):"]
         for r in results[:MAX_RESULTS]:
             sev = r.get("issue_severity", "UNKNOWN")
             icon = _SEVERITY_ICONS.get(sev, "⚪")
-            lines.append(
+            line = (
                 f"  {icon} [{sev}] {r.get('test_id')} {r.get('test_name')} — "
                 f"{r.get('filename')}:{r.get('line_number')} — {r.get('issue_text')}"
             )
+            if tracked is not None:
+                rel = os.path.relpath(r.get("filename", ""), directory)
+                if rel not in tracked:
+                    line += "  ⚠️ NO TRACKEADO EN GIT (posible código de scratch/gitignorado)"
+            lines.append(line)
         if len(results) > MAX_RESULTS:
             lines.append(f"  ... ({len(results) - MAX_RESULTS} hallazgos adicionales omitidos)")
 

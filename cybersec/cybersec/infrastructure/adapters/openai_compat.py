@@ -30,7 +30,10 @@ def _to_openai_tool(spec: dict) -> dict:
 
 class OpenAICompatAdapter(LLMAdapter):
     def __init__(self, base_url: str, model: str, api_key: str = ""):
-        self._base_url = base_url.rstrip("/")
+        base_url = base_url.rstrip("/")
+        if base_url.endswith("/v1"):
+            base_url = base_url[: -len("/v1")]
+        self._base_url = base_url
         self._model = model
         self._api_key = api_key
 
@@ -70,7 +73,10 @@ class OpenAICompatAdapter(LLMAdapter):
 
         resp = requests.post(f"{self._base_url}/v1/chat/completions", json=payload, headers=headers, timeout=120)
         resp.raise_for_status()
-        choice = resp.json()["choices"][0]["message"]
+        body = resp.json()
+        if "choices" not in body:
+            raise RuntimeError(f"Respuesta inesperada del adapter OpenAI-compat (sin 'choices'): {body.get('error', body)}")
+        choice = body["choices"][0]["message"]
 
         if choice.get("tool_calls"):
             return Message(

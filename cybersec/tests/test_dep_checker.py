@@ -36,3 +36,58 @@ def test_npm_audit_finds_cve(mock_run):
     r = DependencyCheckerTool().execute(package_managers=["npm"])
     assert r.success is True
     assert "critical" in r.content.lower()
+
+@patch("cybersec.infrastructure.tools.dep_checker.subprocess.run")
+def test_pip_audit_includes_vulnerability_description(mock_run):
+    mock_run.return_value = MagicMock(returncode=1, stdout=PIP_AUDIT_JSON, stderr="")
+    r = DependencyCheckerTool().execute(package_managers=["pip"])
+    assert "Proxy header leak" in r.content
+
+@patch("cybersec.infrastructure.tools.dep_checker.subprocess.run")
+def test_npm_audit_includes_vulnerability_title(mock_run):
+    mock_run.return_value = MagicMock(returncode=1, stdout=NPM_AUDIT_JSON, stderr="")
+    r = DependencyCheckerTool().execute(package_managers=["npm"])
+    assert "Proto Pollution" in r.content
+
+@patch("cybersec.infrastructure.tools.dep_checker.subprocess.run")
+def test_npm_audit_scopes_to_directory_containing_package_json(mock_run, tmp_path):
+    nested = tmp_path / "sub" / "worker"
+    nested.mkdir(parents=True)
+    (nested / "package.json").write_text("{}")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "package.json").write_text("{}")
+    mock_run.return_value = MagicMock(returncode=1, stdout=NPM_AUDIT_JSON, stderr="")
+
+    r = DependencyCheckerTool().execute(package_managers=["npm"], code_directory=str(tmp_path))
+
+    assert r.success is True
+    mock_run.assert_called_once()
+    assert mock_run.call_args.kwargs["cwd"] == str(nested)
+
+@patch("cybersec.infrastructure.tools.dep_checker.subprocess.run")
+def test_npm_audit_reports_when_no_package_json_in_code_directory(mock_run, tmp_path):
+    r = DependencyCheckerTool().execute(package_managers=["npm"], code_directory=str(tmp_path))
+    assert r.success is True
+    assert "no se encontró" in r.content.lower()
+    mock_run.assert_not_called()
+
+@patch("cybersec.infrastructure.tools.dep_checker.subprocess.run")
+def test_pip_audit_scopes_to_requirements_file_in_code_directory(mock_run, tmp_path):
+    req = tmp_path / "requirements.txt"
+    req.write_text("requests==2.25.0\n")
+    mock_run.return_value = MagicMock(returncode=1, stdout=PIP_AUDIT_JSON, stderr="")
+
+    r = DependencyCheckerTool().execute(package_managers=["pip"], code_directory=str(tmp_path))
+
+    assert r.success is True
+    assert "CVE-2023-32681" in r.content
+    called_cmd = mock_run.call_args.args[0]
+    assert "-r" in called_cmd
+    assert str(req) in called_cmd
+
+@patch("cybersec.infrastructure.tools.dep_checker.subprocess.run")
+def test_pip_audit_reports_when_no_requirements_file_in_code_directory(mock_run, tmp_path):
+    r = DependencyCheckerTool().execute(package_managers=["pip"], code_directory=str(tmp_path))
+    assert r.success is True
+    assert "no se encontró" in r.content.lower()
+    mock_run.assert_not_called()

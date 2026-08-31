@@ -78,7 +78,8 @@ def _build_adapter(adapter_name: str, model: str = None, temperature: float = No
         from cybersec.infrastructure.adapters.openai_compat import OpenAICompatAdapter
         if not config.OPENAI_COMPAT_BASE_URL:
             raise click.UsageError("OPENAI_COMPAT_BASE_URL no configurada en .env")
-        return OpenAICompatAdapter(base_url=config.OPENAI_COMPAT_BASE_URL, model=config.OPENAI_COMPAT_MODEL)
+        return OpenAICompatAdapter(base_url=config.OPENAI_COMPAT_BASE_URL, model=config.OPENAI_COMPAT_MODEL,
+                                    api_key=config.OPENAI_COMPAT_API_KEY)
 
 
 @click.group()
