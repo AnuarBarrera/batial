@@ -61,6 +61,39 @@ class WorkerResult:
     coverage_gaps: list[str] = field(default_factory=list)
 
 
+EVIDENCE_BLOCK_HEADER = "EVIDENCIA CANDIDATA BOTPSY (no verificada)"
+EVIDENCE_BLOCK_MAX_CHARS = 30_000
+
+
+def format_evidence_block(result: "WorkerResult", max_chars: int = EVIDENCE_BLOCK_MAX_CHARS) -> str:
+    """Construye el bloque de evidencia acotado que recibe el auditor fuerte.
+
+    El bloque siempre declara estado, razón, gaps y resumen; el ledger JSON se
+    trunca explícitamente si excede el presupuesto — nunca se omite en silencio.
+    """
+    gaps = result.coverage_gaps or []
+    header = [
+        EVIDENCE_BLOCK_HEADER,
+        f"Estado: {result.status} | Razón: {result.reason}",
+        f"Tool calls: {result.tool_calls} | Duración: {result.elapsed_seconds:.1f}s",
+        "Gaps de cobertura:",
+        *(f"- {gap}" for gap in gaps),
+        f"- (sin gaps declarados)" if not gaps else "",
+        f"Resumen del worker: {result.summary}",
+        "Ledger (JSON):",
+    ]
+    header_text = "\n".join(line for line in header if line)
+    ledger_json = json.dumps(result.evidence, ensure_ascii=False, default=str, indent=2)
+    block = header_text + "\n" + ledger_json
+    if len(block) <= max_chars:
+        return block
+    omitted = len(block) - max_chars
+    truncated = block[:max_chars].rstrip()
+    return (truncated
+            + f"\n[EVIDENCIA TRUNCADA a {max_chars} caracteres — {omitted} caracteres omitidos; "
+              "lo omitido se escala al auditor y no debe tratarse como revisado]")
+
+
 class BotPsyWorker:
     def __init__(self, adapter: LLMAdapter, tool_registry: dict = None,
                  max_turns: int = MAX_TURNS, max_tool_calls: int = MAX_TOOL_CALLS,

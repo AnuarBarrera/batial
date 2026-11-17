@@ -318,3 +318,150 @@ def test_scan_passes_context_notes_to_patch_proposer(
     assert result.exit_code == 0, result.output
     _, kwargs = mock_proposer.propose_all.call_args
     assert kwargs["context_notes"] == "- Corre en un único contenedor Docker."
+
+from cybersec.application.botpsy_worker import WorkerResult
+
+def _worker_result(status="completed", reason="ok", evidence=None):
+    return WorkerResult(
+        status=status, reason=reason, summary="resumen botpsy",
+        evidence=evidence if evidence is not None else [
+            {"tool": "check_dependencies", "args": {}, "executed": True, "success": True,
+             "content": "pip: sin vulns", "metadata": {"managers": ["pip"]}, "error": None},
+        ],
+        tool_calls=1, elapsed_seconds=1.5, coverage_gaps=["gap-ejemplo"],
+    )
+
+def _run_scan_with_worker(mock_worker_cls, status="completed", evidence=None, extra_args=None, tmp_path=None):
+    mock_worker = MagicMock()
+    mock_worker.run.return_value = _worker_result(status=status, evidence=evidence)
+    mock_worker_cls.return_value = mock_worker
+    return mock_worker
+
+@patch("cybersec.cli.check_preconditions", return_value=[])
+@patch("cybersec.cli.get_registry", return_value={})
+@patch("cybersec.cli._build_adapter")
+@patch("cybersec.cli.SecurityAgent")
+@patch("cybersec.cli.BotPsyWorker")
+def test_cli_default_does_not_run_botpsy(
+    mock_worker_cls, mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check
+):
+    mock_agent = MagicMock()
+    from cybersec.domain.llm_adapter import TokenUsage
+    mock_agent.run.return_value = (
+        "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
+        TokenUsage(),
+    )
+    mock_agent_cls.return_value = mock_agent
+
+    from cybersec.cli import cli
+    result = CliRunner().invoke(cli, ["scan"])
+
+    assert result.exit_code == 0, result.output
+    mock_worker_cls.assert_not_called()
+    _, kwargs = mock_agent.run.call_args
+    assert "EVIDENCIA CANDIDATA BOTPSY" not in (kwargs.get("botpsy_evidence") or "")
+
+@patch("cybersec.cli.check_preconditions", return_value=[])
+@patch("cybersec.cli.get_registry", return_value={})
+@patch("cybersec.cli._build_adapter")
+@patch("cybersec.cli.SecurityAgent")
+@patch("cybersec.cli.BotPsyWorker")
+def test_cli_preflight_runs_worker_before_security_agent(
+    mock_worker_cls, mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check, tmp_path
+):
+    mock_worker = _run_scan_with_worker(mock_worker_cls, status="completed")
+    mock_agent = MagicMock()
+    from cybersec.domain.llm_adapter import TokenUsage
+    mock_agent.run.return_value = (
+        "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
+        TokenUsage(),
+    )
+    mock_agent_cls.return_value = mock_agent
+
+    call_order = []
+    mock_worker.run.side_effect = lambda scope: (call_order.append("worker"), _worker_result())[1]
+    mock_agent.run.side_effect = lambda *a, **kw: (call_order.append("agent"),
+        ("Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.", TokenUsage()))[1]
+
+    from cybersec.cli import cli
+    result = CliRunner().invoke(cli, ["scan", "--botpsy-preflight", "--code-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert call_order == ["worker", "agent"]
+    _, kwargs = mock_agent.run.call_args
+    evidence = kwargs.get("botpsy_evidence") or ""
+    assert "EVIDENCIA CANDIDATA BOTPSY (no verificada)" in evidence
+    assert "completed" in evidence
+    # el scope del worker coincide con el scope del auditor
+    worker_scope = mock_worker.run.call_args[0][0]
+    assert worker_scope.code_directory == str(tmp_path)
+
+@patch("cybersec.cli.check_preconditions", return_value=[])
+@patch("cybersec.cli.get_registry", return_value={})
+@patch("cybersec.cli._build_adapter")
+@patch("cybersec.cli.SecurityAgent")
+@patch("cybersec.cli.BotPsyWorker")
+def test_cli_passes_partial_worker_status_to_auditor(
+    mock_worker_cls, mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check, tmp_path
+):
+    _run_scan_with_worker(mock_worker_cls, status="escalation_required")
+    mock_agent = MagicMock()
+    from cybersec.domain.llm_adapter import TokenUsage
+    mock_agent.run.return_value = (
+        "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
+        TokenUsage(),
+    )
+    mock_agent_cls.return_value = mock_agent
+
+    from cybersec.cli import cli
+    result = CliRunner().invoke(cli, ["scan", "--botpsy-preflight", "--code-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    _, kwargs = mock_agent.run.call_args
+    evidence = kwargs.get("botpsy_evidence") or ""
+    assert "escalation_required" in evidence
+    assert "gap-ejemplo" in evidence
+    mock_agent.run.assert_called_once()
+
+@patch("cybersec.cli.check_preconditions", return_value=[])
+@patch("cybersec.cli.get_registry", return_value={})
+@patch("cybersec.cli._build_adapter")
+@patch("cybersec.cli.SecurityAgent")
+@patch("cybersec.cli.BotPsyWorker")
+def test_cli_caps_auditor_evidence_explicitly(
+    mock_worker_cls, mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check, tmp_path
+):
+    huge_evidence = [
+        {"tool": f"tool-{i}", "args": {}, "executed": True, "success": True,
+         "content": "B" * 2000, "metadata": {}, "error": None}
+        for i in range(50)
+    ]
+    _run_scan_with_worker(mock_worker_cls, status="completed", evidence=huge_evidence)
+    mock_agent = MagicMock()
+    from cybersec.domain.llm_adapter import TokenUsage
+    mock_agent.run.return_value = (
+        "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
+        TokenUsage(),
+    )
+    mock_agent_cls.return_value = mock_agent
+
+    from cybersec.cli import cli
+    result = CliRunner().invoke(cli, ["scan", "--botpsy-preflight", "--code-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    _, kwargs = mock_agent.run.call_args
+    evidence = kwargs.get("botpsy_evidence") or ""
+    assert len(evidence) <= 31_000
+    assert "TRUNCADA" in evidence
+    mock_agent.run.assert_called_once()
+
+@patch("cybersec.cli.check_preconditions", return_value=[])
+def test_cli_preflight_rejects_non_loopback_endpoint(mock_check, monkeypatch, tmp_path):
+    from cybersec import cli as cli_module
+    monkeypatch.setattr(cli_module.config, "BOTPSY_BASE_URL", "http://192.168.1.50:18097")
+
+    from cybersec.cli import cli
+    result = CliRunner().invoke(cli, ["scan", "--botpsy-preflight", "--code-dir", str(tmp_path)])
+
+    assert result.exit_code != 0
+    assert "loopback" in result.output.lower() or "127.0.0.1" in result.output

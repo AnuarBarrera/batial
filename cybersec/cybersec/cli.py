@@ -14,6 +14,7 @@ from cybersec.application.context_loader import (
 )
 from cybersec.application.report import ReportGenerator, format_report_text
 from cybersec.application.patcher import PatchProposer, write_patch_files
+from cybersec.application.botpsy_worker import BotPsyWorker, format_evidence_block
 
 
 _COST_PER_1M = {
@@ -46,6 +47,19 @@ def _print_token_summary(usage, adapter: str, model: str | None) -> None:
         for line in comparisons:
             click.echo(f"  {line}")
     click.echo("─" * 60)
+
+
+def _validate_botpsy_endpoint(base_url: str) -> None:
+    from urllib.parse import urlparse
+    try:
+        host = urlparse(base_url).hostname
+    except ValueError:
+        host = None
+    if host not in {"localhost", "127.0.0.1", "::1"}:
+        raise click.UsageError(
+            f"BOTPSY_BASE_URL debe resolver solo a loopback (localhost, 127.0.0.1 o ::1); "
+            f"recibido: {base_url!r}"
+        )
 
 
 def _build_adapter(adapter_name: str, model: str = None, temperature: float = None, location: str = None,
@@ -119,8 +133,13 @@ def cli():
 @click.option("--patch-dir", default=None,
               help="Directorio donde guardar los .patch generados. "
                    "Default: ./patches (solo si --propose-patches).")
+@click.option("--botpsy-preflight", is_flag=True, default=False,
+              help="Ejecuta primero el preflight BotPsy (worker local acotado) sobre "
+                   "--code-dir y entrega su evidencia al auditor fuerte. Desactivado "
+                   "por defecto; requiere BOTPSY_BASE_URL en loopback.")
 def scan(host, logs, code_dir, types, email, adapter, model, audit_model, location,
-         trace_dir, max_iterations, verbose, exceptions_file, propose_patches, patch_dir):
+         trace_dir, max_iterations, verbose, exceptions_file, propose_patches, patch_dir,
+         botpsy_preflight):
     """Ejecuta un análisis de seguridad en el sistema."""
     warnings = check_preconditions()
     for warning in warnings:
@@ -166,6 +185,21 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
         trace_cm = RunTracer(trace_path)
         click.echo(f"Trace de diagnóstico: {trace_path}")
 
+    botpsy_evidence = ""
+    if botpsy_preflight:
+        if not code_dir:
+            raise click.UsageError("--botpsy-preflight requiere --code-dir")
+        _validate_botpsy_endpoint(config.BOTPSY_BASE_URL)
+        from cybersec.infrastructure.adapters.openai_compat import OpenAICompatAdapter
+        botpsy_llm = OpenAICompatAdapter(
+            base_url=config.BOTPSY_BASE_URL, model=config.BOTPSY_MODEL,
+            api_key=config.OPENAI_COMPAT_API_KEY,
+        )
+        click.echo(f"Preflight BotPsy ({config.BOTPSY_MODEL} @ {config.BOTPSY_BASE_URL})...")
+        worker_result = BotPsyWorker(botpsy_llm).run(scope)
+        botpsy_evidence = format_evidence_block(worker_result)
+        click.echo(f"   Preflight BotPsy: {worker_result.status} — {worker_result.reason}")
+
     project_context = load_project_context(code_dir)
     accepted = load_exceptions(code_dir, exceptions_file)
 
@@ -198,6 +232,7 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
                 on_iteration=_on_iteration,
                 project_context=project_context,
                 accepted_findings=accepted,
+                botpsy_evidence=botpsy_evidence,
             )
         else:
             total_steps = effective_max + 1
@@ -208,6 +243,7 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
                     on_progress=lambda step: bar.update(1, current_item=step),
                     project_context=project_context,
                     accepted_findings=accepted,
+                    botpsy_evidence=botpsy_evidence,
                 )
                 bar.update(max(0, bar.length - bar.pos), current_item="Completado")
 

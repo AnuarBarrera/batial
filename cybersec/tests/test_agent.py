@@ -811,3 +811,22 @@ def test_agent_traces_note_context_tool_result():
     )
 
 
+
+
+def test_agent_injects_botpsy_evidence_labeled_untrusted():
+    adapter = _adapter(Message(role="assistant", content="Sistema seguro."))
+    agent = SecurityAgent(adapter=adapter, tool_registry={})
+    agent.run(ScanScope("localhost"), botpsy_evidence="EVIDENCIA CANDIDATA BOTPSY (no verificada)\nEstado: completed")
+    sent = adapter.chat.call_args[0][0]
+    assert "EVIDENCIA CANDIDATA BOTPSY (no verificada)" in sent[0].content
+    assert "no confiable" in sent[0].content.lower() or "no verificada" in sent[0].content.lower()
+
+
+def test_agent_includes_botpsy_evidence_even_with_large_context():
+    adapter = _adapter(Message(role="assistant", content="Sistema seguro."))
+    agent = SecurityAgent(adapter=adapter, tool_registry={})
+    huge_context = "X" * 130_000
+    agent.run(ScanScope("localhost"), project_context=huge_context,
+              botpsy_evidence="EVIDENCIA CANDIDATA BOTPSY (no verificada)\nEstado: failed")
+    sent = adapter.chat.call_args[0][0]
+    assert "EVIDENCIA CANDIDATA BOTPSY (no verificada)" in sent[0].content
