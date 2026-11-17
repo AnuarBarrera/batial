@@ -91,3 +91,39 @@ def test_pip_audit_reports_when_no_requirements_file_in_code_directory(mock_run,
     assert r.success is True
     assert "no se encontró" in r.content.lower()
     mock_run.assert_not_called()
+
+PIP_AUDIT_JSON_DUPLICATED = (
+    '{"dependencies":['
+    '{"name":"requests","version":"2.25.0","vulns":['
+    '{"id":"CVE-2023-32681","fix_versions":["2.31.0"],"description":"Proxy header leak"},'
+    '{"id":"CVE-2023-32681","fix_versions":["2.31.0"],"description":"Proxy header leak"},'
+    '{"id":"GHSA-j8r2-6x86-q33q","fix_versions":["2.32.0"],"description":"Distinct advisory"}'
+    ']},'
+    '{"name":"requests","version":"2.25.0","vulns":['
+    '{"id":"CVE-2023-32681","fix_versions":["2.31.0"],"description":"Proxy header leak"}'
+    ']}'
+    '],"fixes":[]}'
+)
+
+PIP_AUDIT_JSON_LONG_DESC = (
+    '{"dependencies":[{"name":"requests","version":"2.25.0","vulns":['
+    '{"id":"CVE-2023-32681","fix_versions":["2.31.0"],"description":"' + ("A" * 1000) + '"}'
+    ']}],"fixes":[]}'
+)
+
+@patch("cybersec.infrastructure.tools.dep_checker.subprocess.run")
+def test_pip_audit_deduplicates_exact_records_and_bounds_description(mock_run):
+    mock_run.return_value = MagicMock(returncode=1, stdout=PIP_AUDIT_JSON_DUPLICATED, stderr="")
+    r = DependencyCheckerTool().execute(package_managers=["pip"])
+    # filas exactamente repetidas por (paquete, versión, ID) se cuentan una vez
+    assert r.content.count("CVE-2023-32681") == 1
+    # IDs distintos no se fusionan
+    assert "GHSA-j8r2-6x86-q33q" in r.content
+
+@patch("cybersec.infrastructure.tools.dep_checker.subprocess.run")
+def test_pip_audit_bounds_long_descriptions(mock_run):
+    mock_run.return_value = MagicMock(returncode=1, stdout=PIP_AUDIT_JSON_LONG_DESC, stderr="")
+    r = DependencyCheckerTool().execute(package_managers=["pip"])
+    assert "CVE-2023-32681" in r.content
+    assert "A" * 1000 not in r.content
+    assert len(r.content) < 1000

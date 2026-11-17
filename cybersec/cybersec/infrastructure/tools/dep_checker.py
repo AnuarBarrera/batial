@@ -9,6 +9,7 @@ from .code_reader import EXCLUDED_DIRS
 logger = logging.getLogger(__name__)
 
 MAX_MANIFESTS = 10
+MAX_DESCRIPTION_CHARS = 300
 
 
 def _run(cmd: list[str], cwd: str = None, timeout: int = 60) -> tuple[int, str]:
@@ -41,16 +42,25 @@ def _format_pip_result(code: int, out: str, scope_note: str) -> str:
     except json.JSONDecodeError:
         return f"⚠️  No se pudo parsear salida de pip-audit{scope_note}."
     dependencies = data.get("dependencies", [])
-    vulns = [p for p in dependencies if p.get("vulns")]
-    if not vulns:
+    seen = set()
+    entries = []
+    for pkg in dependencies:
+        for v in pkg.get("vulns", []):
+            key = (pkg.get("name"), pkg.get("version"), v.get("id"))
+            if key in seen:
+                continue
+            seen.add(key)
+            entries.append((pkg, v))
+    if not entries:
         return f"✅ pip{scope_note}: Sin vulnerabilidades conocidas."
     lines = [f"pip{scope_note} — vulnerabilidades encontradas:"]
-    for pkg in vulns:
-        for v in pkg["vulns"]:
-            fix = v.get("fix_versions", ["?"])[0]
-            desc = v.get("description", "").strip()
-            desc_suffix = f" — {desc}" if desc else ""
-            lines.append(f"  ⚠️  {pkg['name']} {pkg['version']}: {v['id']} → fix en {fix}{desc_suffix}")
+    for pkg, v in entries:
+        fix = v.get("fix_versions", ["?"])[0]
+        desc = v.get("description", "").strip().replace("\n", " ")
+        if len(desc) > MAX_DESCRIPTION_CHARS:
+            desc = desc[:MAX_DESCRIPTION_CHARS].rstrip() + "…"
+        desc_suffix = f" — {desc}" if desc else ""
+        lines.append(f"  ⚠️  {pkg['name']} {pkg['version']}: {v['id']} → fix en {fix}{desc_suffix}")
     return "\n".join(lines)
 
 

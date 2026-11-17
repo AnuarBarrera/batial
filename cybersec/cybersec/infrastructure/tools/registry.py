@@ -4,6 +4,7 @@ from .dep_checker import DependencyCheckerTool
 from .code_reader import CodeReaderTool, ListCodeFilesTool
 from .config_checker import ConfigCheckerTool
 from .static_analyzer import StaticAnalyzerTool
+from .osv_advisory import OsvAdvisoryTool, OsvManifestAdvisoryTool
 
 TOOL_SCHEMAS = [
     {
@@ -22,9 +23,25 @@ TOOL_SCHEMAS = [
     },
     {
         "name": "check_dependencies",
-        "description": "Verifica paquetes pip/npm instalados contra CVEs conocidos usando pip-audit y npm audit.",
+        "description": "Audita paquetes declarados en manifiestos pip/npm con pip-audit y npm audit. El resultado describe manifiestos resueltos, no paquetes instalados en un runtime.",
         "parameters": {
             "package_managers": {"type": "array", "description": "Lista de gestores a revisar: ['pip', 'npm']"},
+        },
+    },
+    {
+        "name": "lookup_dependency_advisories",
+        "description": "Consulta OSV.dev para un nombre de paquete, ecosistema (usa PyPI para pip) y versión exacta; no uses el nombre del manifiesto ni la versión de corrección. Devuelve IDs y referencias de advisories. Un resultado vacío no prueba seguridad ni confirma que el paquete esté instalado.",
+        "parameters": {
+            "package": {"type": "string", "description": "Nombre exacto del paquete en su ecosistema", "required": True},
+            "ecosystem": {"type": "string", "description": "Ecosistema OSV, por ejemplo PyPI o npm", "required": True},
+            "version": {"type": "string", "description": "Versión exacta observada en el manifiesto o inventario identificado", "required": True},
+        },
+    },
+    {
+        "name": "lookup_manifest_advisories",
+        "description": "Lee un manifiesto requirements*.txt dentro del target, extrae cada pin package==version y consulta OSV.dev de forma determinista para cada versión declarada. Preferir esta tool para auditar dependencias de un manifiesto. No afirma qué está instalado en runtime.",
+        "parameters": {
+            "manifest_path": {"type": "string", "description": "Ruta al manifiesto requirements*.txt existente dentro del code_directory", "required": True},
         },
     },
     {
@@ -87,6 +104,8 @@ def get_registry() -> dict:
             "list_code_files": ListCodeFilesTool(),
             "check_configs": ConfigCheckerTool(),
             "scan_code_security": StaticAnalyzerTool(),
+            "lookup_dependency_advisories": OsvAdvisoryTool(),
+            "lookup_manifest_advisories": OsvManifestAdvisoryTool(),
         }
     return _REGISTRY
 

@@ -8,7 +8,7 @@ from cybersec.infrastructure.tools.registry import get_tool_schemas
 
 logger = logging.getLogger(__name__)
 
-_SCOPED_TOOLS = {"read_code_snippet", "list_code_files", "check_dependencies"}
+_SCOPED_TOOLS = {"read_code_snippet", "list_code_files", "check_dependencies", "lookup_manifest_advisories"}
 
 MAX_CONTEXT_NOTES = 15
 MAX_NOTE_CHARS = 300
@@ -96,8 +96,15 @@ Usa todas las herramientas disponibles para cubrir las siguientes áreas:
   directorio de código). Si un puerto no corresponde a nada de este proyecto,
   indícalo explícitamente como posible servicio de otro proyecto en el mismo
   host en vez de reportarlo como hallazgo de este análisis.
-- Dependencias: ejecuta check_dependencies y examina cada CVE reportado para
-  determinar si es explotable en este contexto.
+- Dependencias: ejecuta check_dependencies sobre los manifiestos del proyecto.
+  Sus resultados describen dependencias declaradas/resueltas, no prueban qué hay
+  instalado en una imagen o proceso activo. Para verificar un advisory puntual,
+  usa lookup_dependency_advisories con el nombre, ecosistema y versión exacta;
+  conserva el ID y las referencias que devuelve OSV.dev y no inventes advisories.
+  Si existe requirements.txt, prefiere lookup_manifest_advisories, que extrae y
+  consulta los pins exactos directamente desde ese manifiesto.
+  Si se necesita conocer el runtime, solicita inventario de la imagen/proceso;
+  no infieras instalación desde requirements.txt.
 - Código (si se especifica directorio distinto de "ninguno"):
   1. Ejecuta SIEMPRE scan_code_security — análisis estático (bandit) que detecta
      secretos hardcodeados, funciones peligrosas y criptografía débil. Incluye
