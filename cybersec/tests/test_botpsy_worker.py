@@ -316,3 +316,72 @@ def test_worker_read_within_target_gets_scope(tmp_path):
 
     assert result.status == "completed"
     assert read_tool.execute.call_args.kwargs["code_directory"] == str(tmp_path.resolve())
+
+
+def _load_runner():
+    import importlib.util
+    from pathlib import Path
+    runner_path = Path(__file__).resolve().parents[1] / "benchmarks" / "botpsy-vuln-deps" / "run_real_batial.py"
+    spec = importlib.util.spec_from_file_location("run_real_batial", runner_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_real_runner_never_executes_target_sources_or_writes_into_target(tmp_path):
+    from unittest.mock import patch, MagicMock
+    from cybersec.application.botpsy_worker import WorkerResult
+    from cybersec.domain.llm_adapter import TokenUsage
+
+    module = _load_runner()
+    target = tmp_path / "target"
+    target.mkdir()
+    source = target / "app.py"
+    source.write_text("eval(input())\n")
+    (target / "requirements.txt").write_text("Flask==2.2.2\n")
+    output = tmp_path / "output"
+
+    worker_result = WorkerResult(
+        status="completed", reason="fin de exploración", summary="resumen",
+        evidence=[{"tool": "scan_code_security", "args": {}, "executed": True,
+                   "success": True, "content": "bandit: 1 issue", "metadata": {}, "error": None}],
+        tool_calls=1, elapsed_seconds=2.0, coverage_gaps=[],
+    )
+
+    fake_agent = MagicMock()
+    fake_agent.run.return_value = (
+        "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
+        TokenUsage(),
+    )
+
+    executed_cmds = []
+    real_run = module.subprocess.run
+
+    def spy_run(cmd, *a, **kw):
+        executed_cmds.append(list(cmd) if isinstance(cmd, (list, tuple)) else [cmd])
+        return real_run(cmd, *a, **kw)
+
+    before = {p: p.read_bytes() for p in target.rglob("*") if p.is_file()}
+    with patch("cybersec.application.botpsy_worker.BotPsyWorker") as mock_worker_cls, \
+         patch("cybersec.application.agent.SecurityAgent", return_value=fake_agent), \
+         patch("cybersec.cli._build_adapter") as mock_build, \
+         patch.object(module.subprocess, "run", side_effect=spy_run):
+        mock_worker_cls.return_value.run.return_value = worker_result
+        mock_build.return_value = MagicMock()
+        meta = module.run_trial(target, output, adapter_name="gemini")
+
+    after = {p: p.read_bytes() for p in target.rglob("*") if p.is_file()}
+    assert before == after, "el target fue modificado por el runner"
+
+    for cmd in executed_cmds:
+        assert str(target) not in cmd[0] or cmd[0].endswith(("bandit", "pip-audit", "git")), cmd
+        assert not any(str(source) == part and not cmd[0].endswith(("bandit", "pip-audit", "git")) for part in cmd)
+
+    assert (output / "report.md").is_file()
+    assert (output / "meta.json").is_file()
+    assert (output / "botpsy-worker-ledger.json").is_file()
+    assert meta["target_unchanged"] is True
+    assert meta["botpsy"]["loopback_only"] is True
+    fake_agent.run.assert_called_once()
+    _, kwargs = fake_agent.run.call_args
+    assert "EVIDENCIA CANDIDATA BOTPSY (no verificada)" in kwargs["botpsy_evidence"]
