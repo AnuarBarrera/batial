@@ -12,9 +12,9 @@ from cybersec.application.agent import SecurityAgent
 from cybersec.application.context_loader import (
     load_project_context, load_exceptions, write_context_notes, format_context_notes,
 )
+from cybersec.application.lfm3_decision_worker import LFM3DecisionWorker
 from cybersec.application.report import ReportGenerator, format_report_text
 from cybersec.application.patcher import PatchProposer, write_patch_files
-from cybersec.application.botpsy_worker import BotPsyWorker, format_evidence_block
 
 
 _COST_PER_1M = {
@@ -47,19 +47,6 @@ def _print_token_summary(usage, adapter: str, model: str | None) -> None:
         for line in comparisons:
             click.echo(f"  {line}")
     click.echo("─" * 60)
-
-
-def _validate_botpsy_endpoint(base_url: str) -> None:
-    from urllib.parse import urlparse
-    try:
-        host = urlparse(base_url).hostname
-    except ValueError:
-        host = None
-    if host not in {"localhost", "127.0.0.1", "::1"}:
-        raise click.UsageError(
-            f"BOTPSY_BASE_URL debe resolver solo a loopback (localhost, 127.0.0.1 o ::1); "
-            f"recibido: {base_url!r}"
-        )
 
 
 def _build_adapter(adapter_name: str, model: str = None, temperature: float = None, location: str = None,
@@ -119,9 +106,12 @@ def cli():
 @click.option("--location", default=None,
               help="Región de Vertex AI (ej: us-central1, global). Override de GOOGLE_CLOUD_LOCATION / ANTHROPIC_VERTEX_REGION)")
 @click.option("--trace-dir", default=None,
-              help="Directorio donde guardar un trace JSONL de la corrida (diagnóstico)")
+              help="Directorio para el trace JSONL: modelo, schemas, finish_reason, tool calls, latencia y uso de tokens. "
+                   "El trace puede incluir argumentos y fragmentos de respuestas.")
 @click.option("--max-iterations", default=None, type=int,
               help="Límite de iteraciones del agente (default: 15). Sube para análisis más exhaustivos.")
+@click.option("--lfm3-worker", is_flag=True, default=False,
+              help="Activa el router LFM3 (modo Compose). Requiere el servicio lfm3 saludable.")
 @click.option("--verbose", is_flag=True, default=False,
               help="Muestra herramientas llamadas en cada iteración en lugar de la barra de progreso.")
 @click.option("--exceptions-file", default=None,
@@ -133,13 +123,8 @@ def cli():
 @click.option("--patch-dir", default=None,
               help="Directorio donde guardar los .patch generados. "
                    "Default: ./patches (solo si --propose-patches).")
-@click.option("--botpsy-preflight", is_flag=True, default=False,
-              help="Ejecuta primero el preflight BotPsy (worker local acotado) sobre "
-                   "--code-dir y entrega su evidencia al auditor fuerte. Desactivado "
-                   "por defecto; requiere BOTPSY_BASE_URL en loopback.")
 def scan(host, logs, code_dir, types, email, adapter, model, audit_model, location,
-         trace_dir, max_iterations, verbose, exceptions_file, propose_patches, patch_dir,
-         botpsy_preflight):
+         trace_dir, max_iterations, verbose, lfm3_worker, exceptions_file, propose_patches, patch_dir):
     """Ejecuta un análisis de seguridad en el sistema."""
     warnings = check_preconditions()
     for warning in warnings:
@@ -168,6 +153,12 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
     # estabiliza el primer batch de tool calls y reduce la varianza de hallazgos
     # entre corridas frente al muestreo por defecto del modelo.
     llm = _build_adapter(adapter, model=model, location=location, temperature=0.0, top_k=1)
+
+    # --- Modo LFM3 worker: crear router y pasar a SecurityAgent ---
+    tool_router = None
+    if lfm3_worker:
+        tool_router = LFM3DecisionWorker()
+        click.echo("Modo LFM3 worker activado: router acotado de herramientas.")
     if adapter == "gemini":
         audit_llm = _build_adapter("gemini", model=audit_model or config.GEMINI_AUDIT_MODEL, temperature=0.0, top_k=1)
     elif adapter == "vertex":
@@ -185,21 +176,6 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
         trace_cm = RunTracer(trace_path)
         click.echo(f"Trace de diagnóstico: {trace_path}")
 
-    botpsy_evidence = ""
-    if botpsy_preflight:
-        if not code_dir:
-            raise click.UsageError("--botpsy-preflight requiere --code-dir")
-        _validate_botpsy_endpoint(config.BOTPSY_BASE_URL)
-        from cybersec.infrastructure.adapters.openai_compat import OpenAICompatAdapter
-        botpsy_llm = OpenAICompatAdapter(
-            base_url=config.BOTPSY_BASE_URL, model=config.BOTPSY_MODEL,
-            api_key=config.OPENAI_COMPAT_API_KEY,
-        )
-        click.echo(f"Preflight BotPsy ({config.BOTPSY_MODEL} @ {config.BOTPSY_BASE_URL})...")
-        worker_result = BotPsyWorker(botpsy_llm).run(scope)
-        botpsy_evidence = format_evidence_block(worker_result)
-        click.echo(f"   Preflight BotPsy: {worker_result.status} — {worker_result.reason}")
-
     project_context = load_project_context(code_dir)
     accepted = load_exceptions(code_dir, exceptions_file)
 
@@ -207,6 +183,7 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
         effective_max = max_iterations or 15
         agent = SecurityAgent(
             adapter=llm, tool_registry=registry, audit_adapter=audit_llm, tracer=tracer,
+            tool_router=tool_router,
             **({"max_iterations": max_iterations} if max_iterations is not None else {}),
         )
 
@@ -232,7 +209,6 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
                 on_iteration=_on_iteration,
                 project_context=project_context,
                 accepted_findings=accepted,
-                botpsy_evidence=botpsy_evidence,
             )
         else:
             total_steps = effective_max + 1
@@ -243,7 +219,6 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
                     on_progress=lambda step: bar.update(1, current_item=step),
                     project_context=project_context,
                     accepted_findings=accepted,
-                    botpsy_evidence=botpsy_evidence,
                 )
                 bar.update(max(0, bar.length - bar.pos), current_item="Completado")
 

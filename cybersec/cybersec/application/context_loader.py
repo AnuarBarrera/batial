@@ -1,4 +1,5 @@
 from pathlib import Path
+from cybersec import config
 
 CONTEXT_FILES = ["CLAUDE.md", "GEMINI.md", "AGENTS.md", "memory.md"]
 EXCEPTIONS_FILENAME = ".cybersec-exceptions.md"
@@ -60,14 +61,29 @@ def format_context_notes(notes: list[str]) -> str:
     return "\n".join(f"- {note}" for note in notes)
 
 
-def write_context_notes(code_directory: str | None, notes: list[str]) -> str | None:
-    if not code_directory:
+def _artifact_dir() -> Path | None:
+    """Directorio de artifacts configurado (Compose) o None."""
+    artifacts_dir = config.CYBERSEC_ARTIFACTS_DIR
+    if not artifacts_dir or artifacts_dir == "./artifacts":
         return None
-    path = Path(code_directory) / CONTEXT_NOTES_FILENAME
+    return Path(artifacts_dir)
+
+
+def write_context_notes(code_directory: str | None, notes: list[str]) -> str | None:
+    """Escribe notas de contexto. En modo Compose (CYBERSEC_ARTIFACTS_DIR
+    distinto del default ./artifacts), escribe fuera del target read-only."""
+    if not code_directory and not _artifact_dir():
+        return None
     body = format_context_notes(notes) if notes else "(sin notas registradas en esta corrida)"
     content = (
         "<!-- Generado automáticamente por cybersec scan. Se sobreescribe en cada corrida. -->\n"
         "# Contexto detectado por el agente\n\n" + body + "\n"
     )
+    artifact_dir = _artifact_dir()
+    if artifact_dir:
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        path = artifact_dir / CONTEXT_NOTES_FILENAME
+    else:
+        path = Path(code_directory) / CONTEXT_NOTES_FILENAME
     path.write_text(content, encoding="utf-8")
     return str(path)

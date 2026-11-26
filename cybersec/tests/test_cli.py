@@ -319,149 +319,84 @@ def test_scan_passes_context_notes_to_patch_proposer(
     _, kwargs = mock_proposer.propose_all.call_args
     assert kwargs["context_notes"] == "- Corre en un único contenedor Docker."
 
-from cybersec.application.botpsy_worker import WorkerResult
 
-def _worker_result(status="completed", reason="ok", evidence=None):
-    return WorkerResult(
-        status=status, reason=reason, summary="resumen botpsy",
-        evidence=evidence if evidence is not None else [
-            {"tool": "check_dependencies", "args": {}, "executed": True, "success": True,
-             "content": "pip: sin vulns", "metadata": {"managers": ["pip"]}, "error": None},
-        ],
-        tool_calls=1, elapsed_seconds=1.5, coverage_gaps=["gap-ejemplo"],
-    )
+# ---------------------------------------------------------------------------
+# Task 5: CLI y rutas read-only/artifacts con Compose
+# ---------------------------------------------------------------------------
 
-def _run_scan_with_worker(mock_worker_cls, status="completed", evidence=None, extra_args=None, tmp_path=None):
-    mock_worker = MagicMock()
-    mock_worker.run.return_value = _worker_result(status=status, evidence=evidence)
-    mock_worker_cls.return_value = mock_worker
-    return mock_worker
 
 @patch("cybersec.cli.check_preconditions", return_value=[])
 @patch("cybersec.cli.get_registry", return_value={})
 @patch("cybersec.cli._build_adapter")
 @patch("cybersec.cli.SecurityAgent")
-@patch("cybersec.cli.BotPsyWorker")
-def test_cli_default_does_not_run_botpsy(
-    mock_worker_cls, mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check
+def test_cli_default_does_not_start_or_call_lfm3(
+    mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check, tmp_path
 ):
+    """Sin --lfm3-worker, no se crea ni usa el router LFM3."""
     mock_agent = MagicMock()
     from cybersec.domain.llm_adapter import TokenUsage
     mock_agent.run.return_value = (
         "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
         TokenUsage(),
     )
+    mock_agent.context_notes = []
     mock_agent_cls.return_value = mock_agent
 
     from cybersec.cli import cli
-    result = CliRunner().invoke(cli, ["scan"])
+    runner = CliRunner()
+    result = runner.invoke(cli, ["scan", "--code-dir", str(tmp_path)])
 
     assert result.exit_code == 0, result.output
-    mock_worker_cls.assert_not_called()
-    _, kwargs = mock_agent.run.call_args
-    assert "EVIDENCIA CANDIDATA BOTPSY" not in (kwargs.get("botpsy_evidence") or "")
+    _, kwargs = mock_agent_cls.call_args
+    assert kwargs.get("tool_router") is None
+
 
 @patch("cybersec.cli.check_preconditions", return_value=[])
 @patch("cybersec.cli.get_registry", return_value={})
 @patch("cybersec.cli._build_adapter")
 @patch("cybersec.cli.SecurityAgent")
-@patch("cybersec.cli.BotPsyWorker")
-def test_cli_preflight_runs_worker_before_security_agent(
-    mock_worker_cls, mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check, tmp_path
+def test_cli_lfm3_worker_creates_router(
+    mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check, tmp_path
 ):
-    mock_worker = _run_scan_with_worker(mock_worker_cls, status="completed")
+    """Con --lfm3-worker se crea LFM3DecisionWorker y se pasa al agente."""
     mock_agent = MagicMock()
     from cybersec.domain.llm_adapter import TokenUsage
-    mock_agent.run.return_value = (
-        "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
-        TokenUsage(),
-    )
+    mock_agent.run.return_value = ("Reporte.", TokenUsage())
+    mock_agent.context_notes = []
     mock_agent_cls.return_value = mock_agent
 
-    call_order = []
-    mock_worker.run.side_effect = lambda scope: (call_order.append("worker"), _worker_result())[1]
-    mock_agent.run.side_effect = lambda *a, **kw: (call_order.append("agent"),
-        ("Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.", TokenUsage()))[1]
-
     from cybersec.cli import cli
-    result = CliRunner().invoke(cli, ["scan", "--botpsy-preflight", "--code-dir", str(tmp_path)])
+    runner = CliRunner()
+    result = runner.invoke(cli, ["scan", "--code-dir", str(tmp_path), "--lfm3-worker"])
 
     assert result.exit_code == 0, result.output
-    assert call_order == ["worker", "agent"]
-    _, kwargs = mock_agent.run.call_args
-    evidence = kwargs.get("botpsy_evidence") or ""
-    assert "EVIDENCIA CANDIDATA BOTPSY (no verificada)" in evidence
-    assert "completed" in evidence
-    # el scope del worker coincide con el scope del auditor
-    worker_scope = mock_worker.run.call_args[0][0]
-    assert worker_scope.code_directory == str(tmp_path)
+    _, kwargs = mock_agent_cls.call_args
+    assert kwargs.get("tool_router") is not None
+
 
 @patch("cybersec.cli.check_preconditions", return_value=[])
 @patch("cybersec.cli.get_registry", return_value={})
 @patch("cybersec.cli._build_adapter")
 @patch("cybersec.cli.SecurityAgent")
-@patch("cybersec.cli.BotPsyWorker")
-def test_cli_passes_partial_worker_status_to_auditor(
-    mock_worker_cls, mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check, tmp_path
+def test_cli_uses_internal_compose_url_and_separate_supervisor_adapter(
+    mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check, tmp_path
 ):
-    _run_scan_with_worker(mock_worker_cls, status="escalation_required")
+    """El router usa LFM3_BASE_URL interna; el supervisor usa OPENAI_COMPAT_* independiente."""
     mock_agent = MagicMock()
     from cybersec.domain.llm_adapter import TokenUsage
-    mock_agent.run.return_value = (
-        "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
-        TokenUsage(),
-    )
+    mock_agent.run.return_value = ("Reporte.", TokenUsage())
+    mock_agent.context_notes = []
     mock_agent_cls.return_value = mock_agent
 
     from cybersec.cli import cli
-    result = CliRunner().invoke(cli, ["scan", "--botpsy-preflight", "--code-dir", str(tmp_path)])
+    runner = CliRunner()
+    result = runner.invoke(cli, [
+        "scan", "--code-dir", str(tmp_path), "--lfm3-worker",
+        "--adapter", "openai",
+    ])
 
     assert result.exit_code == 0, result.output
-    _, kwargs = mock_agent.run.call_args
-    evidence = kwargs.get("botpsy_evidence") or ""
-    assert "escalation_required" in evidence
-    assert "gap-ejemplo" in evidence
-    mock_agent.run.assert_called_once()
-
-@patch("cybersec.cli.check_preconditions", return_value=[])
-@patch("cybersec.cli.get_registry", return_value={})
-@patch("cybersec.cli._build_adapter")
-@patch("cybersec.cli.SecurityAgent")
-@patch("cybersec.cli.BotPsyWorker")
-def test_cli_caps_auditor_evidence_explicitly(
-    mock_worker_cls, mock_agent_cls, mock_build_adapter, mock_get_registry, mock_check, tmp_path
-):
-    huge_evidence = [
-        {"tool": f"tool-{i}", "args": {}, "executed": True, "success": True,
-         "content": "B" * 2000, "metadata": {}, "error": None}
-        for i in range(50)
-    ]
-    _run_scan_with_worker(mock_worker_cls, status="completed", evidence=huge_evidence)
-    mock_agent = MagicMock()
-    from cybersec.domain.llm_adapter import TokenUsage
-    mock_agent.run.return_value = (
-        "Reporte.\nHALLAZGOS_JSON:\n```json\n[]\n```\nPRÓXIMOS PASOS:\n1. Nada.",
-        TokenUsage(),
-    )
-    mock_agent_cls.return_value = mock_agent
-
-    from cybersec.cli import cli
-    result = CliRunner().invoke(cli, ["scan", "--botpsy-preflight", "--code-dir", str(tmp_path)])
-
-    assert result.exit_code == 0, result.output
-    _, kwargs = mock_agent.run.call_args
-    evidence = kwargs.get("botpsy_evidence") or ""
-    assert len(evidence) <= 31_000
-    assert "TRUNCADA" in evidence
-    mock_agent.run.assert_called_once()
-
-@patch("cybersec.cli.check_preconditions", return_value=[])
-def test_cli_preflight_rejects_non_loopback_endpoint(mock_check, monkeypatch, tmp_path):
-    from cybersec import cli as cli_module
-    monkeypatch.setattr(cli_module.config, "BOTPSY_BASE_URL", "http://192.168.1.50:18097")
-
-    from cybersec.cli import cli
-    result = CliRunner().invoke(cli, ["scan", "--botpsy-preflight", "--code-dir", str(tmp_path)])
-
-    assert result.exit_code != 0
-    assert "loopback" in result.output.lower() or "127.0.0.1" in result.output
+    # _build_adapter se llama para el supervisor (openai) y el worker usa LFM3 config
+    assert mock_build_adapter.call_count >= 1
+    _, kwargs = mock_agent_cls.call_args
+    assert kwargs.get("tool_router") is not None

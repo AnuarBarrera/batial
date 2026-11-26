@@ -109,3 +109,38 @@ def test_write_context_notes_overwrites_previous_content(tmp_path):
     content = (tmp_path / CONTEXT_NOTES_FILENAME).read_text()
     assert "nota vieja" not in content
     assert "sin notas registradas en esta corrida" in content
+
+
+# ---------------------------------------------------------------------------
+# Task 5: rutas de artifacts fuera del target (modo Compose)
+# ---------------------------------------------------------------------------
+
+
+from unittest.mock import patch
+
+
+def test_write_context_notes_writes_to_artifact_dir_when_configured(tmp_path):
+    artifact_dir = tmp_path / "artifacts"
+    with patch("cybersec.application.context_loader.config.CYBERSEC_ARTIFACTS_DIR",
+               str(artifact_dir)):
+        path = write_context_notes("/workspace/target", ["Corre en Docker."])
+        assert path == str(artifact_dir / CONTEXT_NOTES_FILENAME)
+        content = (artifact_dir / CONTEXT_NOTES_FILENAME).read_text()
+        assert "Corre en Docker." in content
+        # No debe escribir en el target read-only
+        assert not (tmp_path / "target" / CONTEXT_NOTES_FILENAME).exists()
+
+
+def test_write_context_notes_writes_to_code_dir_when_no_artifact_dir(tmp_path):
+    with patch("cybersec.application.context_loader.config.CYBERSEC_ARTIFACTS_DIR",
+               "./artifacts"):
+        path = write_context_notes(str(tmp_path), ["nota normal"])
+        assert path == str(tmp_path / CONTEXT_NOTES_FILENAME)
+        content = (tmp_path / CONTEXT_NOTES_FILENAME).read_text()
+        assert "nota normal" in content
+
+
+def test_write_context_notes_returns_none_when_no_code_dir_and_no_artifact_dir():
+    with patch("cybersec.application.context_loader.config.CYBERSEC_ARTIFACTS_DIR",
+               "./artifacts"):
+        assert write_context_notes(None, ["nota"]) is None

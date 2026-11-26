@@ -27,3 +27,7 @@ LFM3_MODEL: str = os.getenv(
     "LFM3_MODEL", "AtomicChat/LFM3-1.7B-Uncensored-GGUF:AD-Q4_K_M"
 )
 LFM3_MAX_TOKENS: int = int(os.getenv("LFM3_MAX_TOKENS", "256"))
+
+# --- Rutas de Compose (target read-only, artifacts fuera del target) ---
+CYBERSEC_ARTIFACTS_DIR: str = os.getenv("CYBERSEC_ARTIFACTS_DIR", "./artifacts")
+CYBERSEC_TARGET_PATH: str = os.getenv("CYBERSEC_TARGET_PATH", ".")
