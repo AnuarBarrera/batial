@@ -17,8 +17,13 @@ ANTHROPIC_VERTEX_AUDIT_MODEL: str = os.getenv("ANTHROPIC_VERTEX_AUDIT_MODEL", "c
 OPENAI_COMPAT_BASE_URL: str = os.getenv("OPENAI_COMPAT_BASE_URL", "")
 OPENAI_COMPAT_MODEL: str = os.getenv("OPENAI_COMPAT_MODEL", "Qwen/Qwen2.5-Coder-14B-Instruct")
 OPENAI_COMPAT_API_KEY: str = os.getenv("OPENAI_COMPAT_API_KEY", "")
-BOTPSY_BASE_URL: str = os.getenv("BOTPSY_BASE_URL", "http://127.0.0.1:18097")
-BOTPSY_MODEL: str = os.getenv("BOTPSY_MODEL", "qvac/BotPsy-0.8B-GGUFs:Q4_K_M")
 MAILGUN_API_KEY: str = os.getenv("MAILGUN_API_KEY", "")
 MAILGUN_SENDER_EMAIL: str = os.getenv("MAILGUN_SENDER_EMAIL", "")
 MAILGUN_DOMAIN: str = os.getenv("MAILGUN_DOMAIN", "")
+
+# --- LFM3 router (config separada del supervisor/auditor fuerte) ---
+LFM3_BASE_URL: str = os.getenv("LFM3_BASE_URL", "http://lfm3:8080/v1")
+LFM3_MODEL: str = os.getenv(
+    "LFM3_MODEL", "AtomicChat/LFM3-1.7B-Uncensored-GGUF:AD-Q4_K_M"
+)
+LFM3_MAX_TOKENS: int = int(os.getenv("LFM3_MAX_TOKENS", "256"))

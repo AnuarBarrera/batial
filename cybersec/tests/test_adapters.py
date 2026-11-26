@@ -438,3 +438,65 @@ def test_openai_compat_returns_tool_call(mock_post):
     result = adapter.chat([Message(role="user", content="escanea")], tools=[])
     assert result.tool_calls[0]["name"] == "scan_ports"
     assert result.tool_calls[0]["args"] == {"host": "localhost"}
+
+
+@patch("cybersec.infrastructure.adapters.openai_compat.requests.post")
+def test_openai_adapter_adds_tool_max_tokens_only_for_tool_requests(mock_post):
+    def capture(**kwargs):
+        return {"choices": [{"message": {
+            "role": "assistant", "content": "ok",
+            "tool_calls": None,
+        }}]}
+
+    mock_post.return_value = MagicMock(json=capture, raise_for_status=lambda: None)
+
+    # Con tools + límite: se envía max_tokens
+    adapter = OpenAICompatAdapter(
+        base_url="http://localhost:8000", model="Qwen/14B", tool_call_max_tokens=256
+    )
+    tools = [{"name": "scan_ports", "description": "d", "parameters": {"host": {"type": "string"}}}]
+    adapter.chat([Message(role="user", content="escanea")], tools=tools)
+    sent_payload = mock_post.call_args.kwargs["json"]
+    assert sent_payload.get("max_tokens") == 256
+
+    # Sin tools (reporte final): no se envía max_tokens aunque haya límite
+    mock_post.reset_mock()
+    adapter.chat([Message(role="user", content="reporte final")], tools=None)
+    sent_payload = mock_post.call_args.kwargs["json"]
+    assert "max_tokens" not in sent_payload
+
+
+@patch("cybersec.infrastructure.adapters.openai_compat.requests.post")
+def test_openai_adapter_no_max_tokens_when_limit_not_configured(mock_post):
+    mock_post.return_value = MagicMock(
+        json=lambda: {"choices": [{"message": {
+            "role": "assistant", "content": "ok",
+            "tool_calls": None,
+        }}]},
+        raise_for_status=lambda: None,
+    )
+    adapter = OpenAICompatAdapter(base_url="http://localhost:8000", model="Qwen/14B")
+    tools = [{"name": "scan_ports", "description": "d", "parameters": {"host": {"type": "string"}}}]
+    adapter.chat([Message(role="user", content="escanea")], tools=tools)
+    sent_payload = mock_post.call_args.kwargs["json"]
+    assert "max_tokens" not in sent_payload
+
+
+@patch("cybersec.infrastructure.adapters.openai_compat.requests.post")
+def test_openai_adapter_preserves_finish_reason_length(mock_post):
+    mock_post.return_value = MagicMock(
+        json=lambda: {"choices": [{"message": {
+            "role": "assistant", "content": "texto sin tool call",
+            "tool_calls": None,
+        }, "finish_reason": "length"}]},
+        raise_for_status=lambda: None,
+    )
+    adapter = OpenAICompatAdapter(
+        base_url="http://localhost:8000", model="Qwen/14B", tool_call_max_tokens=256
+    )
+    tools = [{"name": "scan_ports", "description": "d", "parameters": {"host": {"type": "string"}}}]
+    result = adapter.chat([Message(role="user", content="escanea")], tools=tools)
+    meta = result.provider_metadata or {}
+    assert meta.get("finish_reason") == "length"
+    assert result.tool_calls is None
+    assert result.content == "texto sin tool call"
