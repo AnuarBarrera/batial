@@ -1,0 +1,10 @@
+# Override CPU para entornos sin Vulkan.
+# Uso: docker compose --profile lfm3 -f compose.yaml -f compose.cpu.yaml ...
+#
+# llama-server corre en CPU (--device none, --n-gpu-layers 0).
+
+services:
+  lfm3:
+    command: ["--host", "0.0.0.0", "--port", "8080", "--ctx-size", "4096", "--temp", "0",
+              "--n-predict", "256", "--jinja", "--reasoning", "off",
+              "--device", "none", "--n-gpu-layers", "0"]
