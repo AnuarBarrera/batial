@@ -114,5 +114,55 @@ def get_tool(name: str):
     return get_registry().get(name)
 
 
+# --- Schemas del supervisor fuerte (tool virtual solo) ---
+# En el MVP Compose el supervisor solo ve request_evidence(request, reason).
+# No ve schemas ejecutables ni note_context.
+SUPERVISOR_TOOL_SCHEMAS: list[dict] = [
+    {
+        "name": "request_evidence",
+        "description": "Pide evidencia adicional para completar el análisis de seguridad. "
+                       "Usa esta tool cuando necesites más información antes de emitir el informe final.",
+        "parameters": {
+            "request": {
+                "type": "string",
+                "description": "Qué evidencia se necesita (ej. 'lista de archivos de código', "
+                               "'contenido de src/auth.py', 'advisories de requests==2.28.0')",
+                "required": True,
+            },
+            "reason": {
+                "type": "string",
+                "description": "Por qué se necesita esa evidencia y qué hallazgo o cobertura permite completar",
+                "required": True,
+            },
+        },
+    },
+]
+
+
+# --- Schemas del router LFM3 (allowlist de 4 herramientas de follow-up) ---
+# No incluye baseline scanners (scan_code_security, check_dependencies), ni note_context,
+# ni tools de red/host/config.
+ROUTER_TOOL_SCHEMAS: list[dict] = [
+    s for s in TOOL_SCHEMAS if s["name"] in {
+        "list_code_files",
+        "read_code_snippet",
+        "lookup_dependency_advisories",
+        "lookup_manifest_advisories",
+    }
+]
+
+
+def get_supervisor_tool_schemas() -> list[dict]:
+    """Schemas que ve el supervisor fuerte: solo request_evidence."""
+    return SUPERVISOR_TOOL_SCHEMAS
+
+
+def get_router_tool_schemas() -> list[dict]:
+    """Schemas que ve el router LFM3: allowlist de 4 herramientas de follow-up."""
+    return ROUTER_TOOL_SCHEMAS
+
+
 def get_tool_schemas() -> list[dict]:
+    """Todos los schemas (mantido por compatibilidad con el modo no-LFM3)."""
     return TOOL_SCHEMAS
+        

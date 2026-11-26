@@ -811,22 +811,187 @@ def test_agent_traces_note_context_tool_result():
     )
 
 
+# ---------------------------------------------------------------------------
+# Task 4: Baseline, supervisor fuerte y ejecución mediada por LFM3
+# ---------------------------------------------------------------------------
 
 
-def test_agent_injects_botpsy_evidence_labeled_untrusted():
+def test_mandatory_baseline_runs_before_any_model_route():
+    """scan_code_security y check_dependencies corren antes del loop del modelo."""
+    scan_tool = _tool("scan_code_security", "bandit ok")
+    dep_tool = _tool("check_dependencies", "npm audit ok")
     adapter = _adapter(Message(role="assistant", content="Sistema seguro."))
-    agent = SecurityAgent(adapter=adapter, tool_registry={})
-    agent.run(ScanScope("localhost"), botpsy_evidence="EVIDENCIA CANDIDATA BOTPSY (no verificada)\nEstado: completed")
-    sent = adapter.chat.call_args[0][0]
-    assert "EVIDENCIA CANDIDATA BOTPSY (no verificada)" in sent[0].content
-    assert "no confiable" in sent[0].content.lower() or "no verificada" in sent[0].content.lower()
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={"scan_code_security": scan_tool, "check_dependencies": dep_tool},
+    )
+    agent.run(ScanScope("localhost", code_directory="/tmp/proyecto", analysis_types=["code", "deps"]))
+    scan_tool.execute.assert_called_once()
+    dep_tool.execute.assert_called_once()
+    # El loop del modelo no se invoca si el adapter responde sin tool calls
+    assert adapter.chat.call_count == 2  # initial + final/audit
 
 
-def test_agent_includes_botpsy_evidence_even_with_large_context():
+def test_baseline_respects_requested_analysis_types():
+    """Baseline solo corre para los tipos solicitados."""
+    scan_tool = _tool("scan_code_security", "ok")
+    dep_tool = _tool("check_dependencies", "ok")
     adapter = _adapter(Message(role="assistant", content="Sistema seguro."))
-    agent = SecurityAgent(adapter=adapter, tool_registry={})
-    huge_context = "X" * 130_000
-    agent.run(ScanScope("localhost"), project_context=huge_context,
-              botpsy_evidence="EVIDENCIA CANDIDATA BOTPSY (no verificada)\nEstado: failed")
-    sent = adapter.chat.call_args[0][0]
-    assert "EVIDENCIA CANDIDATA BOTPSY (no verificada)" in sent[0].content
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={"scan_code_security": scan_tool, "check_dependencies": dep_tool},
+    )
+    agent.run(ScanScope("localhost", code_directory="/tmp/proyecto", analysis_types=["code"]))
+    scan_tool.execute.assert_called_once()
+    dep_tool.execute.assert_not_called()
+
+
+def test_supervisor_request_is_routed_by_lfm3_then_executed_once():
+    """request_evidence pasa por LFM3 y la tool se ejecuta una vez."""
+    from cybersec.application.lfm3_decision_worker import (
+        LFM3DecisionWorker, EvidenceRequest, RouteResult,
+    )
+
+    read_tool = _tool("read_code_snippet", "contenido de auth.py")
+
+    worker = MagicMock(spec=LFM3DecisionWorker)
+    worker.route.return_value = RouteResult(
+        status="tool_call",
+        tool_name="read_code_snippet",
+        arguments={"file_path": "/tmp/proyecto/auth.py", "code_directory": "/tmp/proyecto"},
+        reason="",
+        provider_metadata={},
+        latency_seconds=0.1,
+    )
+
+    adapter = _adapter(
+        Message(
+            role="assistant", content="",
+            tool_calls=[{"name": "request_evidence", "args": {
+                "request": "leer auth.py", "reason": "verificar autenticación"}}],
+        ),
+        Message(role="assistant", content="Reporte final."),
+    )
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={"read_code_snippet": read_tool},
+        tool_router=worker,
+    )
+    result, _ = agent.run(ScanScope("localhost", code_directory="/tmp/proyecto", analysis_types=["code"]))
+
+    worker.route.assert_called_once()
+    er = worker.route.call_args[0][0]
+    assert isinstance(er, EvidenceRequest)
+    assert er.request == "leer auth.py"
+    read_tool.execute.assert_called_once_with(
+        file_path="/tmp/proyecto/auth.py", code_directory="/tmp/proyecto"
+    )
+    assert "Reporte final" in result
+
+
+def test_tool_result_returns_to_supervisor_for_next_evidence_request():
+    """Dos ciclos: resultado de tool vuelve al supervisor, que pide más."""
+    from cybersec.application.lfm3_decision_worker import (
+        LFM3DecisionWorker, EvidenceRequest, RouteResult,
+    )
+
+    list_tool = _tool("list_code_files", "app.py\nauth.py")
+    read_tool = _tool("read_code_snippet", "contenido")
+
+    worker = MagicMock(spec=LFM3DecisionWorker)
+    worker.route.side_effect = [
+        RouteResult(
+            status="tool_call", tool_name="list_code_files",
+            arguments={"directory": "/tmp/proyecto", "code_directory": "/tmp/proyecto"},
+            reason="", provider_metadata={}, latency_seconds=0.1,
+        ),
+        RouteResult(
+            status="tool_call", tool_name="read_code_snippet",
+            arguments={"file_path": "/tmp/proyecto/auth.py", "code_directory": "/tmp/proyecto"},
+            reason="", provider_metadata={}, latency_seconds=0.1,
+        ),
+    ]
+
+    adapter = _adapter(
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "request_evidence", "args": {"request": "listar", "reason": "descubrir"}}]
+        ),
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "request_evidence", "args": {"request": "leer auth.py", "reason": "verificar"}}]
+        ),
+        Message(role="assistant", content="Reporte final."),
+        Message(role="assistant", content="Reporte auditado."),  # para la auditoría
+    )
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={"list_code_files": list_tool, "read_code_snippet": read_tool},
+        tool_router=worker,
+    )
+    result, _ = agent.run(ScanScope("localhost", code_directory="/tmp/proyecto", analysis_types=["code"]))
+
+    assert worker.route.call_count == 2
+    assert list_tool.execute.call_count >= 1
+    assert read_tool.execute.call_count >= 1
+    assert "Reporte" in result
+
+
+def test_lfm3_no_call_or_failure_marks_gap_and_supervisor_continues_or_escalates():
+    """no_tool o fallo del router → gap, no cobertura completa."""
+    from cybersec.application.lfm3_decision_worker import (
+        LFM3DecisionWorker, EvidenceRequest, RouteResult,
+    )
+
+    adapter = _adapter(
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "request_evidence", "args": {"request": "evidencia obligatoria", "reason": "necesaria"}}]
+        ),
+        Message(role="assistant", content="Reporte con gap."),
+    )
+
+    worker = MagicMock(spec=LFM3DecisionWorker)
+    worker.route.return_value = RouteResult(
+        status="no_tool",
+        reason="ninguna tool autorizada puede aportar esto",
+        provider_metadata={},
+        latency_seconds=0.1,
+    )
+
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={},
+        tool_router=worker,
+    )
+    result, _ = agent.run(ScanScope("localhost", analysis_types=["code"]))
+
+    worker.route.assert_called_once()
+    assert "Reporte con gap" in result
+
+
+def test_final_report_comes_from_strong_adapter_not_lfm3():
+    """El informe final lo genera el adapter fuerte, nunca LFM3."""
+    from cybersec.application.lfm3_decision_worker import (
+        LFM3DecisionWorker, RouteResult,
+    )
+
+    adapter = _adapter(
+        Message(role="assistant", content="Reporte del supervisor fuerte."),
+    )
+    worker = MagicMock(spec=LFM3DecisionWorker)
+    worker.route.return_value = RouteResult(
+        status="no_tool", reason="", provider_metadata={}, latency_seconds=0.1,
+    )
+
+    agent = SecurityAgent(
+        adapter=adapter,
+        audit_adapter=adapter,
+        tool_registry={},
+        tool_router=worker,
+    )
+    result, _ = agent.run(ScanScope("localhost"))
+
+    # LFM3 nunca generó el reporte final
+    worker.route.assert_not_called()
+    assert "Reporte del supervisor fuerte" in result
+
+
+# ---------------------------------------------------------------------------
