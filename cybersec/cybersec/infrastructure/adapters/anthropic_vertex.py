@@ -73,15 +73,20 @@ class AnthropicVertexAdapter(LLMAdapter):
                 else:
                     anthropic_messages.append({"role": "assistant", "content": m.content or ""})
             elif m.role == "tool" and m.tool_results:
-                content = []
-                for j, tr in enumerate(m.tool_results):
-                    tool_id = last_tool_ids[j] if j < len(last_tool_ids) else f"toolu_fallback_{j}"
-                    content.append({
-                        "type": "tool_result",
-                        "tool_use_id": tool_id,
-                        "content": tr["content"],
-                    })
-                anthropic_messages.append({"role": "user", "content": content})
+                if not last_tool_ids:
+                    text = "\n".join(f"{tr['name']}: {tr['content']}" for tr in m.tool_results)
+                    anthropic_messages.append({"role": "user", "content": text})
+                else:
+                    content = []
+                    for j, tr in enumerate(m.tool_results):
+                        tool_id = last_tool_ids[j] if j < len(last_tool_ids) else f"toolu_fallback_{j}"
+                        content.append({
+                            "type": "tool_result",
+                            "tool_use_id": tool_id,
+                            "content": tr["content"],
+                        })
+                    anthropic_messages.append({"role": "user", "content": content})
+                    last_tool_ids = []
 
         kwargs: dict = {
             "model": self._model,

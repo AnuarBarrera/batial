@@ -6,10 +6,25 @@ from cybersec.domain.tools import BaseTool, ToolResult
 
 logger = logging.getLogger(__name__)
 
-_FAILED_SSH = re.compile(r"Failed password for .+ from (\d+\.\d+\.\d+\.\d+)")
+_FAILED_SSH = re.compile(r"Failed password for .+ from (\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b")
 _NGINX_5XX = re.compile(r'" [5]\d{2} ')
 _SUDO = re.compile(r"sudo:.*COMMAND=")
 BRUTE_THRESHOLD = 10
+MAX_LINE_CHARS = 8192  # una línea más larga se lee por tramos
+MAX_IPS = 10_000  # IP distintas que se cuentan por separado
+SHOWN_IPS = 20
+SHOWN_5XX = 10
+SHOWN_SUDO = 5
+
+
+def _read_pieces(path: str):
+    """Recorre el log sin cargarlo entero; True marca el final de cada línea."""
+    with open(path, errors="replace") as log:
+        piece = log.readline(MAX_LINE_CHARS)
+        while piece:
+            following = log.readline(MAX_LINE_CHARS)
+            yield piece, piece.endswith("\n") or not following
+            piece = following
 
 
 class LogAnalyzerTool(BaseTool):
@@ -19,44 +34,63 @@ class LogAnalyzerTool(BaseTool):
         if not log_files:
             return self._error("No se proporcionaron archivos de log.")
 
-        found = [p for p in log_files if Path(p).exists()]
+        # Una tubería o un dispositivo podría no terminar nunca.
+        found = [p for p in log_files if Path(p).is_file()]
+        skipped = [p for p in log_files if p not in found]
         if not found:
-            return self._error(f"Archivos no encontrados: {log_files}")
+            return self._error(f"Archivos no encontrados o no regulares: {log_files}")
 
         failed: defaultdict[str, int] = defaultdict(int)
-        errors_5xx: list[str] = []
+        uncounted = 0  # intentos de IP que ya no cabían en failed
+        errors_5xx: list[str] = []  # solo las que se muestran
+        errors_5xx_count = 0
         sudo_events: list[str] = []
         total_lines = 0
+        unread: list[tuple[str, str]] = []
 
         for path in found:
             try:
-                lines = Path(path).read_text(errors="replace").splitlines()
+                for line, is_line_end in _read_pieces(path):
+                    total_lines += is_line_end
+                    m = _FAILED_SSH.search(line)
+                    if m and (m.group(1) in failed or len(failed) < MAX_IPS):
+                        failed[m.group(1)] += 1
+                    elif m:
+                        uncounted += 1
+                    if _NGINX_5XX.search(line):
+                        errors_5xx_count += 1
+                        if len(errors_5xx) < SHOWN_5XX:
+                            errors_5xx.append(line.strip())
+                    if _SUDO.search(line) and len(sudo_events) < SHOWN_SUDO:
+                        sudo_events.append(line.strip())
             except OSError as e:
                 logger.warning(f"No se pudo leer {path}: {e}")
-                continue
-            total_lines += len(lines)
-            for line in lines:
-                m = _FAILED_SSH.search(line)
-                if m:
-                    failed[m.group(1)] += 1
-                if _NGINX_5XX.search(line):
-                    errors_5xx.append(line.strip())
-                if _SUDO.search(line):
-                    sudo_events.append(line.strip())
+                unread.append((path, e.strerror or type(e).__name__))
 
-        findings = []
+        if len(unread) == len(found):
+            return self._error("No se pudo leer ningún log: " + "; ".join(f"{p} ({why})" for p, why in unread))
+
+        findings = [f"⚠️  No se analizó {p}: no existe o no es un archivo regular" for p in skipped]
+        findings += [f"⚠️  No se pudo leer completo {p}: {why}" for p, why in unread]
         brute_ips = []
-        for ip, count in failed.items():
-            if count > BRUTE_THRESHOLD:
-                findings.append(f"⚠️  Brute force SSH desde {ip}: {count} intentos fallidos")
+        for n, (ip, count) in enumerate(sorted(failed.items(), key=lambda x: -x[1])):
+            is_brute = count > BRUTE_THRESHOLD
+            if is_brute:
                 brute_ips.append(ip)
-            else:
-                findings.append(f"ℹ️  Intentos SSH fallidos desde {ip}: {count}")
+            if n < SHOWN_IPS:
+                findings.append(f"⚠️  Brute force SSH desde {ip}: {count} intentos fallidos" if is_brute
+                                else f"ℹ️  Intentos SSH fallidos desde {ip}: {count}")
+        if len(failed) > SHOWN_IPS:
+            findings.append(f"⚠️  Hay {len(failed) - SHOWN_IPS} IP más con intentos SSH fallidos; "
+                            f"{len(brute_ips)} en total superan el umbral de fuerza bruta")
+        if uncounted:
+            findings.append(f"⚠️  Se alcanzó el límite de {MAX_IPS} IP: {uncounted} intentos de otras IP "
+                            "no se contaron por separado")
 
-        for line in errors_5xx[:10]:
+        for line in errors_5xx:
             findings.append(f"⚠️  Error HTTP 5xx: {line[:120]}")
 
-        for line in sudo_events[:5]:
+        for line in sudo_events:
             findings.append(f"ℹ️  Evento sudo: {line[:120]}")
 
         content = (
@@ -69,6 +103,6 @@ class LogAnalyzerTool(BaseTool):
             metadata={
                 "lines_processed": total_lines,
                 "brute_force_ips": brute_ips,
-                "errors_5xx_count": len(errors_5xx),
+                "errors_5xx_count": errors_5xx_count,
             },
         )

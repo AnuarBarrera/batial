@@ -1,0 +1,90 @@
+"""Detecta y oculta secretos antes de que un fragmento salga del servidor.
+
+Es una red de seguridad por patrones, no una garantía: un secreto con un nombre
+o formato no previsto puede pasar.
+"""
+import re
+from pathlib import Path
+
+from cybersec.infrastructure.tools.code_reader import _is_env_file, _redact_env_values
+
+MARK = "[REDACTED]"
+# El nombre se busca una sola vez por palabra: reintentar en cada letra congelaría líneas hostiles.
+_NAME = (r"(?<![\w.-])(?=[\w.-]*?(?:passw(?:or)?d|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|credential|"
+         r"contrase(?:ñ|n)a|clave))[\w.-]+")
+_QUOTED = re.compile(rf"""(?i){_NAME}["']?\s*(?::\s*\w+\s*)?[:=]\s*[rbuf]?(["'])(?P<v>(?:\\.|(?!\1)[^\n\\]){{6,}})\1""")
+_PLAIN = re.compile(rf"""(?im)^[ \t]*(?:-[ \t]*|export[ \t]+)?["']?{_NAME}["']?[ \t]*[:=][ \t]*"""
+                    r"""(?P<v>\$\([^()\n]*\)|[^\s"'#,{\[]\S{5,})""")
+_DOCKER = re.compile(rf"""(?i)(?<=[ \t]){_NAME}=(?P<v>[^\s"'#,{{\[]\S{{5,}})""")
+_DOCKER_SPACED = re.compile(rf"""(?im)^[ \t]*ENV[ \t]+{_NAME}[ \t]+(?P<v>[^\s=].{{5,}})""")
+_KNOWN = re.compile(r"(?P<v>AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|"
+                    r"sk-[\w-]{20,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{10,1000}\.[\w-]{10,}\.[\w-]{10,})")
+_URL = re.compile(r"://[^\s:/@\"']*:(?P<v>[^\s@/\"']{3,})@")
+_PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?P<v>.*?)(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
+_PLAIN_SUFFIXES = {".yml", ".yaml", ".ini", ".cfg", ".conf", ".toml", ".properties", ".sh", ".env"}
+_SHELL_SUFFIXES = {".sh", ".env", ".yml", ".yaml", ".conf"}
+
+
+def _is_dockerfile(path: str) -> bool:
+    name = Path(path).name.lower()
+    return name.startswith(("dockerfile", "containerfile")) or name.endswith(".dockerfile")
+
+
+_WORDS = re.compile(r"true|false|none|null|redacted|changeme|/run/secrets/.*|env[:.].*", re.I)
+# ${VAR:-valor} no está: ese valor por defecto puede ser un secreto escrito.
+_REFERENCE = re.compile(r"\$\{\w[\w.]*(?::?\?[^{}]*|:?-)?\}|\{\{[^{}]*\}\}|(?<!\$)\{[^{}]*\}|<[^<>]*>|%\(\w+\)[sdr]|%[sdr]|"
+                        r"\$\([^()]*\)|\$[A-Z_][A-Z0-9_]*\b|\[REDACTED\]")
+_SHELL_VAR = re.compile(r"\$[A-Za-z_]\w*")
+
+
+def _is_reference(path: str, value: str) -> bool:
+    """Solo si TODO el valor remite a otro sitio; ante la duda es un secreto y se oculta."""
+    if _WORDS.fullmatch(value):
+        return True
+    rest = _REFERENCE.sub("", value)
+    if Path(path).suffix.lower() in _SHELL_SUFFIXES or _is_dockerfile(path):
+        rest = _SHELL_VAR.sub("", rest)
+    return rest != value and not re.search(r"\w", re.sub(r"^(?:Bearer|Basic|Token)\s", "", rest))
+
+
+def _matches(path: str, text: str) -> list[tuple[int, int]]:
+    """Tramos con secretos, en orden y sin solaparse."""
+    patterns = [_QUOTED, _KNOWN, _URL, _PEM]
+    if _is_dockerfile(path):
+        patterns += [_PLAIN, _DOCKER, _DOCKER_SPACED]
+    elif Path(path).suffix.lower() in _PLAIN_SUFFIXES or Path(path).name.lower().startswith(".env"):
+        patterns.append(_PLAIN)
+    spans: list[tuple[int, int]] = []
+    for start, end in sorted(m.span("v") for pattern in patterns for m in pattern.finditer(text)
+                             if pattern in (_PEM, _KNOWN) or not _is_reference(path, m.group("v"))):
+        if spans and start < spans[-1][1]:
+            spans[-1] = (spans[-1][0], max(end, spans[-1][1]))
+        else:
+            spans.append((start, end))
+    return spans
+
+
+def has_known_format(text: str) -> bool:
+    """Clave con formato inconfundible (AWS, Google, GitHub, llave privada...)."""
+    return bool(_KNOWN.search(text) or "PRIVATE KEY-----" in text)
+
+
+def find_secrets(path: str, text: str) -> list[int]:
+    """Líneas (desde 1) con un posible secreto escrito en el archivo."""
+    lines, line, last = set(), 1, 0
+    for start, _ in _matches(path, text):
+        line += text.count("\n", last, start)
+        last = start
+        lines.add(line)
+    return sorted(lines)
+
+
+def redact(path: str, text: str) -> str:
+    """Oculta secretos conservando el número de líneas."""
+    if _is_env_file(Path(path)):
+        text = _redact_env_values(text)
+    out, last = [], 0
+    for start, end in _matches(path, text):
+        out += [text[last:start], MARK, "\n" * text.count("\n", start, end)]
+        last = end
+    return "".join(out) + text[last:]

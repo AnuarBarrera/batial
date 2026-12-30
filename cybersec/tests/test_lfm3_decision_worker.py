@@ -292,3 +292,91 @@ def test_router_preserves_finish_reason_schema_hash_and_latency():
     assert "tool_schema_sha256" in meta
     assert isinstance(result.latency_seconds, float)
     assert result.latency_seconds >= 0
+
+
+def test_router_rejects_symlink_that_resolves_outside_scope(tmp_path):
+    """Un symlink dentro del target que apunta fuera no es una ruta válida."""
+    scope_dir = tmp_path / "target"
+    scope_dir.mkdir()
+    outside = tmp_path / "secret.txt"
+    outside.write_text("no leer")
+    link = scope_dir / "leak.txt"
+    link.symlink_to(outside)
+    scope = _make_scope(code_directory=str(scope_dir))
+    req = EvidenceRequest(request="lee el enlace", reason="inspección", evidence_summary="")
+    adapter = _make_adapter_mock(
+        response_kind="tool_calls",
+        finish_reason="stop",
+        tool_name="read_code_snippet",
+        tool_args={"file_path": str(link)},
+    )
+    with patch(
+        "cybersec.application.lfm3_decision_worker.OpenAICompatAdapter",
+        return_value=adapter,
+    ):
+        result = LFM3DecisionWorker().route(req, scope)
+
+    assert result.status == "invalid_response"
+    assert result.tool_name is None
+
+
+def test_router_promotes_nested_schema_hash_model_and_runtime(monkeypatch):
+    """El adapter real anida el hash; la decisión lo expone junto al modelo y al runtime."""
+    monkeypatch.setenv("LFM3_RUNTIME", "cpu")
+    scope = _make_scope()
+    req = EvidenceRequest(request="Lista archivos", reason="descubrimiento", evidence_summary="")
+    adapter = _make_adapter_mock(
+        response_kind="tool_calls",
+        finish_reason="stop",
+        tool_name="list_code_files",
+        tool_args={"directory": "/workspace/target"},
+    )
+    adapter.chat.return_value.provider_metadata = {
+        "adapter": "openai_compat",
+        "requested_model": "AtomicChat/LFM3-1.7B-Uncensored-GGUF:AD-Q4_K_M",
+        "served_model": "AtomicChat/LFM3-1.7B-Uncensored-GGUF:AD-Q4_K_M",
+        "finish_reason": "stop",
+        "response_kind": "tool_calls",
+        "request": {"tool_schema_sha256": "nestedhash"},
+    }
+    with patch(
+        "cybersec.application.lfm3_decision_worker.OpenAICompatAdapter",
+        return_value=adapter,
+    ) as ctor:
+        worker = LFM3DecisionWorker(base_url="http://lfm3:8080/v1", model="AtomicChat/LFM3-1.7B-Uncensored-GGUF:AD-Q4_K_M")
+        result = worker.route(req, scope)
+
+    assert result.provider_metadata["tool_schema_sha256"] == "nestedhash"
+    assert result.provider_metadata["model"] == "AtomicChat/LFM3-1.7B-Uncensored-GGUF:AD-Q4_K_M"
+    assert result.provider_metadata["runtime"] == "cpu"
+    assert ctor.call_args.kwargs["temperature"] == 0
+    assert ctor.call_args.kwargs["request_timeout"] == 600
+
+
+def test_router_treats_empty_completion_as_invalid_not_abstention():
+    scope = _make_scope()
+    req = EvidenceRequest(request="Lista archivos", reason="descubrimiento", evidence_summary="")
+    adapter = _make_adapter_mock(
+        response_kind="empty",
+        finish_reason="stop",
+        content="   ",
+    )
+    with patch(
+        "cybersec.application.lfm3_decision_worker.OpenAICompatAdapter",
+        return_value=adapter,
+    ):
+        result = LFM3DecisionWorker().route(req, scope)
+
+    assert result.status == "invalid_response"
+
+
+@pytest.mark.parametrize("tool,param", [("list_code_files", "directory"), ("read_code_snippet", "file_path"),
+                                        ("lookup_manifest_advisories", "manifest_path")])
+@pytest.mark.parametrize("code_directory", [None, "/workspace/target"])
+def test_path_tools_need_a_scope_and_an_explicit_path(tool, param, code_directory):
+    worker, scope = LFM3DecisionWorker(), _make_scope(code_directory)
+    for args in ({}, {param: ""}, {param: None}, {"code_directory": "/"}):
+        ok, reason = worker._validate_tool_args(tool, dict(args), scope)
+        assert not ok and reason
+    ok, _ = worker._validate_tool_args(tool, {param: "/workspace/target"}, scope)
+    assert ok is (code_directory is not None)

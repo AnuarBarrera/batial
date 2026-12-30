@@ -105,6 +105,8 @@ class OpenAICompatAdapter(LLMAdapter):
         model: str,
         api_key: str = "",
         tool_call_max_tokens: int | None = None,
+        temperature: float | None = None,
+        request_timeout: float = 120,
     ):
         base_url = base_url.rstrip("/")
         if base_url.endswith("/v1"):
@@ -113,6 +115,8 @@ class OpenAICompatAdapter(LLMAdapter):
         self._model = model
         self._api_key = api_key
         self._tool_call_max_tokens = tool_call_max_tokens
+        self._temperature = temperature
+        self._request_timeout = request_timeout
 
     def supports_tools(self) -> bool:
         return True
@@ -120,28 +124,53 @@ class OpenAICompatAdapter(LLMAdapter):
     def chat(self, messages: list[Message], tools: list = None) -> Message:
         started = time.perf_counter()
         oai_messages = [{"role": "system", "content": _SYSTEM}]
+        pending_ids: list[str] = []
 
         for m in messages:
             if m.role == "user":
+                pending_ids = []
                 oai_messages.append({"role": "user", "content": m.content})
             elif m.role == "assistant":
                 if m.tool_calls:
+                    pending_ids = []
+                    tool_calls_payload = []
+                    for index, tc in enumerate(m.tool_calls):
+                        call_id = tc.get("id") or f"call_{index}"
+                        pending_ids.append(call_id)
+                        tool_calls_payload.append({
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": tc["name"],
+                                "arguments": json.dumps(tc.get("args") or {}),
+                            },
+                        })
                     oai_messages.append({
                         "role": "assistant", "content": None,
-                        "tool_calls": [
-                            {"type": "function", "function": {
-                                "name": tc["name"], "arguments": json.dumps(tc["args"])
-                            }} for tc in m.tool_calls
-                        ],
+                        "tool_calls": tool_calls_payload,
                     })
                 else:
+                    pending_ids = []
                     oai_messages.append({"role": "assistant", "content": m.content or ""})
             elif m.role == "tool" and m.tool_results:
-                for tr in m.tool_results:
-                    oai_messages.append({"role": "tool", "name": tr["name"], "content": tr["content"]})
+                if not pending_ids:
+                    text = "\n".join(f"{tr['name']}: {tr['content']}" for tr in m.tool_results)
+                    oai_messages.append({"role": "user", "content": text})
+                else:
+                    for index, tr in enumerate(m.tool_results):
+                        call_id = pending_ids[index] if index < len(pending_ids) else f"call_{index}"
+                        oai_messages.append({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "name": tr["name"],
+                            "content": tr["content"],
+                        })
+                    pending_ids = []
 
         openai_tools = []
         payload = {"model": self._model, "messages": oai_messages}
+        if self._temperature is not None:
+            payload["temperature"] = self._temperature
         if tools:
             openai_tools = [_to_openai_tool(t) for t in tools]
             payload["tools"] = openai_tools
@@ -157,7 +186,7 @@ class OpenAICompatAdapter(LLMAdapter):
         try:
             resp = requests.post(
                 f"{self._base_url}/v1/chat/completions", json=payload,
-                headers=headers, timeout=120,
+                headers=headers, timeout=self._request_timeout,
             )
             response_status = getattr(resp, "status_code", None)
             diagnostics["http_status"] = response_status if isinstance(response_status, int) else None

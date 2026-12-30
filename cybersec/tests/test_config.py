@@ -12,11 +12,18 @@ def test_config_reads_gemini_key():
 
 
 def test_config_openai_default_empty():
+    """El default del código es vacío cuando la variable no está definida.
+
+    load_dotenv() se neutraliza: un .env de desarrollador no forma parte del
+    default y, si se recarga el módulo tras borrar la variable del entorno,
+    dotenv volvería a inyectarla.
+    """
     clean = {k: v for k, v in os.environ.items() if k != "OPENAI_COMPAT_BASE_URL"}
     with patch.dict(os.environ, clean, clear=True):
-        import cybersec.config as cfg
-        reload(cfg)
-        assert cfg.OPENAI_COMPAT_BASE_URL == ""
+        with patch("dotenv.load_dotenv", return_value=False):
+            import cybersec.config as cfg
+            reload(cfg)
+            assert cfg.OPENAI_COMPAT_BASE_URL == ""
 
 
 def test_config_gemini_model_default():
@@ -24,7 +31,7 @@ def test_config_gemini_model_default():
     with patch.dict(os.environ, clean, clear=True):
         import cybersec.config as cfg
         reload(cfg)
-        assert cfg.GEMINI_MODEL == "gemini-3.1-flash-lite"
+        assert cfg.GEMINI_MODEL == "gemini-4-neon"
 
 
 def test_config_gemini_model_override():

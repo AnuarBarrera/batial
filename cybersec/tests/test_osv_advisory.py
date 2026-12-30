@@ -143,7 +143,7 @@ def test_manifest_advisories_reads_requirements_lock_exact_pins(mock_post, tmp_p
         "Flask==2.2.2\n"
         "requests[security]==2.25.0\n"
         "\n"
-        "uvicorn==0.30.0  # comentario no se admite en pin exacto\n"
+        "uvicorn==0.30.0  # via app\n"
     )
     response = Mock()
     response.raise_for_status.return_value = None
@@ -155,13 +155,13 @@ def test_manifest_advisories_reads_requirements_lock_exact_pins(mock_post, tmp_p
     )
 
     assert result.success is True
-    assert result.metadata["queried"] == 2
-    assert result.metadata["skipped_lines"] == [5]
-    assert result.metadata["coverage_status"] == "partial"
+    assert result.metadata["queried"] == 3
+    assert result.metadata["skipped_lines"] == []
+    assert result.metadata["coverage_status"] == "complete"
     assert result.metadata["manifest"].endswith("requirements-lock.txt")
     queried = {(p["package"], p["version"], p["line"]) for p in result.metadata["queried_packages"]}
-    assert queried == {("Flask", "2.2.2", 2), ("requests", "2.25.0", 3)}
-    assert mock_post.call_count == 2
+    assert queried == {("Flask", "2.2.2", 2), ("requests", "2.25.0", 3), ("uvicorn", "0.30.0", 5)}
+    assert mock_post.call_count == 3
 
 
 @patch("cybersec.infrastructure.tools.osv_advisory.requests.post")
@@ -184,10 +184,10 @@ def test_manifest_advisories_marks_unsupported_lines_partial(mock_post, tmp_path
         manifest_path=str(manifest), code_directory=str(tmp_path),
     )
 
-    assert result.metadata["queried"] == 1
-    assert result.metadata["skipped_lines"] == [2, 3, 4, 5, 6]
+    assert result.metadata["queried"] == 2  # el marcador no impide consultar la versión
+    assert result.metadata["skipped_lines"] == [2, 3, 4, 6]
     assert result.metadata["coverage_status"] == "partial"
-    mock_post.assert_called_once()
+    assert mock_post.call_count == 2
     assert "omitidas" in result.content or "skipped" in result.content.lower() or "partial" in result.content.lower()
 
 

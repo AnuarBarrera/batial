@@ -1,0 +1,23 @@
+# d1-2B (Liquid AI) para ordenar la cola de `cybersec review`. Solo escucha en este equipo.
+#   D1_MODEL_PATH=/ruta/d1-2B-Q4_K_M.gguf RENDER_GID=$(getent group render | cut -d: -f3) \
+#     docker compose -f compose.review.yaml up -d
+#   python -m cybersec review --code-dir /ruta/al/repo --local-url http://127.0.0.1:18099
+name: batial-review
+
+services:
+  d1:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:74eb1ac6c5f76e8b4cc472043a880ab789da1af3b7dcf75c7458523ad8629003
+    entrypoint: ["/app/llama-server"]
+    command: ["-m", "/models/d1.gguf", "--host", "0.0.0.0", "--port", "8080", "--ctx-size", "4096",
+              "--batch-size", "4096", "--ubatch-size", "4096", "--parallel", "1",
+              "--device", "Vulkan0", "--n-gpu-layers", "99"]
+    ports: ["127.0.0.1:18099:8080"]
+    volumes: ["${D1_MODEL_PATH:?indica la ruta del GGUF}:/models/d1.gguf:ro"]
+    devices: ["/dev/dri/renderD128"]
+    group_add: ["${RENDER_GID:?indica el GID del grupo render}"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 2
+    cpu_shares: 256
+    mem_limit: 4g
+    memswap_limit: 4g

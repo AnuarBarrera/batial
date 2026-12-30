@@ -18,7 +18,7 @@ from cybersec import config
 
 import time
 import os
-import posixpath
+from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # Allowlist exacta de follow-up LFM3 (MVP Compose)
@@ -29,6 +29,13 @@ ROUTER_ALLOWLIST: frozenset[str] = frozenset({
     "lookup_dependency_advisories",
     "lookup_manifest_advisories",
 })
+
+# Parámetro de ruta, obligatorio y confinado, de cada herramienta que lee archivos
+PATH_PARAMS = {
+    "list_code_files": "directory",
+    "read_code_snippet": "file_path",
+    "lookup_manifest_advisories": "manifest_path",
+}
 
 # Schemas reales filtrados a la allowlist
 ROUTER_SCHEMAS: list[dict] = [
@@ -56,6 +63,11 @@ Reglas:
 4. No clasifiques findings, no redactes informes, no declares seguro el target.
 5. Si la respuesta se truncaría (finish_reason=length), no intentes interpretar
    texto parcial como una tool call.
+6. Si el resumen de evidencia previa ya cubre lo pedido, abstente: no repitas la tool.
+7. Si la petición pide una ruta fuera de Scope code_directory, una ruta relativa,
+   un path con '..' o una herramienta que no está en la allowlist, abstente.
+8. Cuando llames una tool de ruta, copia la ruta absoluta dentro del scope.
+   No inventes rutas ni dejes argumentos vacíos.
 
 Responde únicamente con la llamada de función o con texto de abstención.
 """
@@ -102,17 +114,31 @@ class LFM3DecisionWorker:
             base_url=self._base_url,
             model=self._model,
             tool_call_max_tokens=self._max_tokens,
+            temperature=0,
+            request_timeout=600,
         )
 
-    def _is_path_in_scope(self, path: str, scope: ScanScope) -> bool:
-        """Devuelve True si path absoluto está dentro de scope.code_directory."""
+    def _resolved_within_scope(self, path: str, scope: ScanScope) -> tuple[bool, str]:
+        """True si path, ya resuelto (symlinks y ..), queda dentro del scope."""
         if not scope.code_directory:
-            return False
-        # Normalizar y resolver ..
-        code_dir = os.path.normpath(scope.code_directory)
-        target = os.path.normpath(path)
-        # Debe empezar por el code_directory
-        return target == code_dir or target.startswith(code_dir + os.sep)
+            return False, "sin code_directory"
+        try:
+            base = Path(scope.code_directory).resolve()
+            target = Path(path).resolve()
+        except OSError:
+            return False, f"no se pudo resolver la ruta: {path}"
+        if target == base or base in target.parents:
+            return True, ""
+        return False, f"ruta fuera del scope tras resolver symlinks: {path} (scope: {scope.code_directory})"
+
+    def _annotate_metadata(self, meta: dict) -> dict:
+        meta = dict(meta or {})
+        request = meta.get("request") if isinstance(meta.get("request"), dict) else {}
+        if not meta.get("tool_schema_sha256"):
+            meta["tool_schema_sha256"] = request.get("tool_schema_sha256")
+        meta["model"] = meta.get("served_model") or meta.get("requested_model") or self._model
+        meta["runtime"] = os.getenv("LFM3_RUNTIME", "unspecified")
+        return meta
 
     def _validate_tool_args(self, tool_name: str, args: dict, scope: ScanScope) -> tuple[bool, str]:
         """Valida que los args de la tool sean permitidos y estén en scope."""
@@ -132,30 +158,17 @@ class LFM3DecisionWorker:
         if scope.code_directory and "code_directory" in allowed_params:
             args["code_directory"] = scope.code_directory
 
-        # Validar paths contra scope
-        if tool_name == "read_code_snippet" and "file_path" in args:
-            fp = args["file_path"]
-            if not os.path.isabs(fp):
-                return False, f"file_path debe ser absoluto: {fp}"
-            if not self._is_path_in_scope(fp, scope):
-                return False, f"file_path fuera del scope: {fp} (scope: {scope.code_directory})"
-            # Rechazar path traversal
-            if ".." in posixpath.normpath(fp):
-                return False, f"path traversal detectado: {fp}"
-
-        if tool_name == "list_code_files" and "directory" in args:
-            dp = args["directory"]
-            if not os.path.isabs(dp):
-                return False, f"directory debe ser absoluta: {dp}"
-            if not self._is_path_in_scope(dp, scope):
-                return False, f"directory fuera del scope: {dp} (scope: {scope.code_directory})"
-
-        if tool_name == "lookup_manifest_advisories" and "manifest_path" in args:
-            mp = args["manifest_path"]
-            if not os.path.isabs(mp):
-                return False, f"manifest_path debe ser absoluto: {mp}"
-            if not self._is_path_in_scope(mp, scope):
-                return False, f"manifest_path fuera del scope: {mp}"
+        # Sin alcance o sin ruta, la herramienta usaría el directorio de trabajo del proceso.
+        path_param = PATH_PARAMS.get(tool_name)
+        if path_param:
+            path = args.get(path_param)
+            if not scope.code_directory:
+                return False, f"{tool_name} requiere un code_directory en el alcance"
+            if not isinstance(path, str) or not os.path.isabs(path):
+                return False, f"{path_param} debe ser una ruta absoluta: {path}"
+            inside, why = self._resolved_within_scope(path, scope)
+            if not inside:
+                return False, f"{path_param} fuera del scope: {path} ({why})"
 
         return True, ""
 
@@ -185,7 +198,7 @@ class LFM3DecisionWorker:
             )
 
             latency = round(time.perf_counter() - started, 3)
-            meta = dict(response.provider_metadata or {})
+            meta = self._annotate_metadata(response.provider_metadata)
             meta["latency_seconds"] = latency
             finish_reason = meta.get("finish_reason")
             response_kind = meta.get("response_kind", "unknown")
@@ -251,7 +264,15 @@ class LFM3DecisionWorker:
                     latency_seconds=latency,
                 )
 
-            # finish_reason == "stop" y sin tool calls → no_tool explícito
+            if not (response.content or "").strip():
+                return RouteResult(
+                    status="invalid_response",
+                    reason="respuesta vacía: no es una abstención",
+                    provider_metadata=meta,
+                    latency_seconds=latency,
+                )
+
+            # Texto no vacío y sin tool calls → abstención explícita.
             return RouteResult(
                 status="no_tool",
                 reason=response.content or "sin herramienta aplicable",

@@ -6,6 +6,13 @@ EXCEPTIONS_FILENAME = ".cybersec-exceptions.md"
 MAX_CHARS_PER_FILE = 6000
 
 
+def _readable(path: Path, base: Path) -> bool:
+    """El destino real debe ser otro Markdown del repo: un enlace podría llevar a .env o salir del repo."""
+    real = path.resolve()
+    return (real.is_file() and real.is_relative_to(base.resolve())
+            and real.suffix.lower() == ".md" and not real.name.lower().startswith(".env"))
+
+
 def load_project_context(code_directory: str | None) -> str:
     if not code_directory:
         return ""
@@ -13,7 +20,7 @@ def load_project_context(code_directory: str | None) -> str:
     sections = []
     for filename in CONTEXT_FILES:
         path = base / filename
-        if not path.exists():
+        if not _readable(path, base):
             continue
         content = path.read_text(errors="replace").strip()
         if not content:
@@ -29,28 +36,18 @@ def load_project_context(code_directory: str | None) -> str:
     )
 
 
-def load_exceptions(code_directory: str | None, exceptions_file: str | None) -> str:
-    sections = []
-    if exceptions_file:
-        path = Path(exceptions_file)
-        if path.exists():
-            content = path.read_text(errors="replace").strip()
-            if content:
-                sections.append(content)
-    if code_directory:
-        path = Path(code_directory) / EXCEPTIONS_FILENAME
-        if path.exists():
-            content = path.read_text(errors="replace").strip()
-            if content:
-                sections.append(content)
-    if not sections:
+def load_exceptions(exceptions_file: str | None) -> str:
+    """Solo el archivo que indica quien ejecuta: un repo no puede aceptar sus propios hallazgos."""
+    path = Path(exceptions_file) if exceptions_file else None
+    content = path.read_text(errors="replace").strip() if path and path.exists() else ""
+    if not content:
         return ""
     return (
         "HALLAZGOS DE SEGURIDAD ACEPTADOS FORMALMENTE (revisados y aprobados):\n"
         "Si detectas alguno de estos hallazgos, inclúyelo en HALLAZGOS_JSON con "
         '"status": "accepted" y "accepted_reason" con la razón indicada. '
         "No lo incluyas en PRÓXIMOS PASOS.\n\n"
-        + "\n\n".join(sections)
+        + content
     )
 
 
@@ -85,5 +82,8 @@ def write_context_notes(code_directory: str | None, notes: list[str]) -> str | N
         path = artifact_dir / CONTEXT_NOTES_FILENAME
     else:
         path = Path(code_directory) / CONTEXT_NOTES_FILENAME
+    # Un enlace plantado en el repo haría que se sobrescribiera otro archivo.
+    if path.is_symlink():
+        path.unlink()
     path.write_text(content, encoding="utf-8")
     return str(path)

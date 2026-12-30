@@ -26,8 +26,9 @@ WORKDIR /app
 COPY requirements-lock.txt ./
 RUN pip install --no-cache-dir -r requirements-lock.txt
 
-# Código de la aplicación
+# Código de la aplicación. El tarball de llama.cpp solo sirve para la otra imagen.
 COPY . /app
+RUN rm -f /app/docker/llama-19bc41d.tar.gz
 
 # Usuario no root para ejecutar el CLI
 RUN useradd -m -u 1000 batial && chown -R batial:batial /app

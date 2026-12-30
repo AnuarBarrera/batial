@@ -15,7 +15,7 @@ services:
   lfm3:
     image: batial/llama-vulkan:latest
     build:
-      context: ..
+      context: .
       dockerfile: docker/llama-vulkan.Dockerfile
       args:
         - LLAMA_CPP_COMMIT=19bc41d
@@ -41,7 +41,7 @@ services:
   batial:
     image: batial/cybersec:latest
     build:
-      context: ..
+      context: .
       dockerfile: Dockerfile
     networks:
       - llm_internal
@@ -69,7 +69,7 @@ services:
   batial-lfm3:
     image: batial/cybersec:latest
     build:
-      context: ..
+      context: .
       dockerfile: Dockerfile
     profiles:
       - lfm3

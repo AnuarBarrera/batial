@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 OSV_QUERY_URL = "https://api.osv.dev/v1/query"
 OSV_TIMEOUT_SECONDS = 15
+MAX_CONSECUTIVE_FAILURES = 3  # sin red, no esperar un timeout por cada paquete
 
 
 def _affected_ranges(vulnerability: dict) -> list[str]:
@@ -184,9 +185,12 @@ class OsvManifestAdvisoryTool(BaseTool):
             )
         for number, raw in enumerate(lines, 1):
             line = raw.strip()
-            if not line or line.startswith("#"):
+            if not line or line.startswith(("#", "--hash=")):
                 continue
-            match = self._PIN_RE.fullmatch(line)
+            # Formato de los lock: "pkg==1.0 ; marcador  # comentario \\". El marcador se
+            # ignora a propósito: se consulta la versión aunque no aplique a este sistema.
+            pin = re.split(r"\s+#|\s*;", line.removesuffix("\\"))[0]
+            match = self._PIN_RE.fullmatch(pin.strip())
             if match:
                 pins.append((match.group(1), match.group(2), number))
             else:
@@ -208,7 +212,11 @@ class OsvManifestAdvisoryTool(BaseTool):
         successful = 0
         total_advisories = 0
         queried_packages = []
+        failures = 0
         for package, version, line_number in pins:
+            if failures == MAX_CONSECUTIVE_FAILURES:
+                lines_out.append("\nOSV.dev no responde; no se consultaron los demás paquetes.")
+                break
             result = query_tool.execute(package=package, ecosystem="PyPI", version=version)
             advisory_records = result.metadata.get("advisories", [])
             queried_packages.append({
@@ -221,12 +229,13 @@ class OsvManifestAdvisoryTool(BaseTool):
             })
             ids = ", ".join(item.get("id", "") for item in advisory_records if item.get("id")) or "none returned"
             lines_out.append(f"\n[requirements.txt:{line_number}] PyPI/{package}@{version}: {len(advisory_records)} advisories; IDs: {ids}")
+            failures = 0 if result.success else failures + 1
             if result.success:
                 successful += 1
                 total_advisories += len(advisory_records)
         coverage_status = "partial" if (skipped or successful != len(pins)) else "complete"
         if skipped:
-            lines_out.append(f"\nLíneas omitidas (rangos, includes, URLs, marcadores o líneas no interpretadas): {skipped}. Cobertura parcial.")
+            lines_out.append(f"\nLíneas omitidas (rangos, includes, URLs o líneas no interpretadas): {skipped}. Cobertura parcial.")
         lines_out.append("\nEsta evidencia indica versiones declaradas, no prueba qué está instalado en una imagen o proceso activo.")
         return ToolResult(
             content="\n".join(lines_out),
@@ -235,7 +244,8 @@ class OsvManifestAdvisoryTool(BaseTool):
             metadata={
                 "source": "OSV.dev",
                 "manifest": str(resolved),
-                "queried": len(pins),
+                "queried": len(queried_packages),
+                "declared": len(pins),
                 "successful_queries": successful,
                 "advisory_count": total_advisories,
                 "queried_packages": queried_packages,

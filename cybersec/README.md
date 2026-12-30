@@ -52,6 +52,13 @@ docker compose --profile lfm3 -f compose.yaml -f compose.cpu.yaml run --rm batia
   --trace-dir /workspace/artifacts/traces
 ```
 
+### Qué decide quien ejecuta
+
+- `--code-dir`: única carpeta que el modelo puede leer o analizar.
+- `--log`: únicos logs que se leen. Sin esta opción no se lee ninguno.
+- `--host`: único host que se escanea.
+- `--exceptions-file`: hallazgos aceptados. El `.cybersec-exceptions.md` de un repo se ignora, con aviso, salvo que lo indiques aquí.
+
 ## Variables de entorno
 
 Ver `cybersec/.env.example`. Las más relevantes:
@@ -86,3 +93,36 @@ python run.py
 cd cybersec
 ./scripts/compose-smoke.sh config-only
 ```
+
+## Revisión por fragmentos: primero todo, después solo los cambios
+
+`cybersec review` revisa el repo completo una vez (línea base) y, cuando esa línea base se cierra, analiza solo los archivos que cambian y los que los importan directamente.
+
+```bash
+# 100 % local: escáneres + orden de prioridad con d1-2B
+D1_MODEL_PATH=/ruta/d1-2B-Q4_K_M.gguf RENDER_GID=$(getent group render | cut -d: -f3) \
+  docker compose -f compose.review.yaml up -d
+python -m cybersec review --code-dir /ruta/al/repo --local-url http://127.0.0.1:18099
+
+# Con Gemini 4 Neon por Vertex AI, 40 fragmentos por corrida; repite para continuar
+python -m cybersec review --code-dir /ruta/al/repo --local-url http://127.0.0.1:18099 --deep vertex
+
+# Decisiones de una persona
+python -m cybersec review-accept --code-dir /ruta/al/repo ID --reason "riesgo asumido"
+python -m cybersec review-accept --code-dir /ruta/al/repo ID --reason "falso positivo" --fixed
+python -m cybersec review-mark --code-dir /ruta/al/repo app/auth.py --reason "leído a mano"
+
+# Hallazgos y correcciones que no salieron de Batial
+python -m cybersec review-add --code-dir /ruta/al/repo app/auth.py:20 --title "..." --severity High --source persona --reason "..."
+python -m cybersec review-fix --code-dir /ruta/al/repo ID --by persona --note "qué se cambió" --evidence app/auth.py:25
+```
+
+- **Origen:** cada hallazgo guarda quién lo detectó: `bandit`, `secretos`, el modelo grande (con su nombre), `claude` o `persona`. `review-fix` guarda quién lo corrigió, pero no lo cierra: la siguiente corrida con `--deep` envía ese código al modelo grande, que confirma o rechaza la corrección.
+- **Fragmentos:** contienen funciones o bloques completos. Una función de más de 12.000 caracteres sí se divide.
+- **Dudas:** si al modelo grande le falta código para decidir, Batial busca por nombre esas funciones y quién las usa en otros archivos, y pregunta de nuevo solo por ese fragmento (hasta 2 veces, con un máximo adicional de 12.000 y 24.000 caracteres). Cada intento cuenta para `--max-chunks`. Si sigue la duda, queda para una persona. Si después cambia un archivo usado como contexto, el fragmento se vuelve a revisar.
+- **Orden:** primero las correcciones por verificar, después los archivos modificados y al final el resto.
+- **Cuándo se cierra la línea base:** cuando cada fragmento fue revisado por el modelo grande o por una persona, no hay archivos fallidos y no quedan hallazgos Medium o superiores abiertos. No garantiza que el código sea seguro.
+- **Qué sale del servidor:** nada, salvo con `--deep`. En ese caso salen los fragmentos de la cola, con los secretos detectados ocultos. La detección es por patrones y puede no reconocer alguno.
+- **Qué hace d1-2B:** ordena la cola. Un puntaje bajo no da nada por revisado.
+- **Avance:** se guarda en `~/.local/state/batial/` (o en `CYBERSEC_ARTIFACTS_DIR/reviews`), nunca dentro del repo. Se puede interrumpir y continuar.
+- **Límites:** las dependencias se revisan con `scan --type deps`. La relación entre archivos se detecta por el nombre en los `import`, a un solo nivel. Fuera de Python no hay escáner de código local, solo búsqueda de secretos.

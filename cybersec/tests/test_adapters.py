@@ -171,7 +171,7 @@ def test_gemini_chat_passes_temperature_when_configured(mock_genai):
     mock_resp.function_calls = []
     mock_client.models.generate_content.return_value = mock_resp
 
-    GeminiAdapter(api_key="fake", temperature=0.0).chat([Message(role="user", content="analiza")])
+    GeminiAdapter(model="gemini-3.5-flash", api_key="fake", temperature=0.0).chat([Message(role="user", content="analiza")])
 
     config = mock_client.models.generate_content.call_args.kwargs["config"]
     assert config.temperature == 0.0
@@ -201,7 +201,7 @@ def test_gemini_chat_passes_top_p_and_top_k_when_configured(mock_genai):
     mock_resp.function_calls = []
     mock_client.models.generate_content.return_value = mock_resp
 
-    GeminiAdapter(api_key="fake", top_p=0.1, top_k=1).chat([Message(role="user", content="analiza")])
+    GeminiAdapter(model="gemini-3.5-flash", api_key="fake", top_p=0.1, top_k=1).chat([Message(role="user", content="analiza")])
 
     config = mock_client.models.generate_content.call_args.kwargs["config"]
     assert config.top_p == 0.1
@@ -500,3 +500,62 @@ def test_openai_adapter_preserves_finish_reason_length(mock_post):
     assert meta.get("finish_reason") == "length"
     assert result.tool_calls is None
     assert result.content == "texto sin tool call"
+
+
+@patch("cybersec.infrastructure.adapters.openai_compat.requests.post")
+def test_openai_pairs_tool_result_with_tool_call_id(mock_post):
+    mock_post.return_value = MagicMock(
+        json=lambda: {"choices": [{"message": {"role": "assistant", "content": "ok", "tool_calls": None}}]},
+        raise_for_status=lambda: None,
+    )
+    messages = [
+        Message(role="user", content="analiza"),
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "request_evidence", "args": {"request": "lista", "reason": "ver"}}
+        ]),
+        Message(role="tool", content="", tool_results=[
+            {"name": "request_evidence", "content": "evidencia"}
+        ]),
+    ]
+    OpenAICompatAdapter(base_url="http://lfm3:8080/v1", model="lfm3").chat(messages)
+    payload = mock_post.call_args.kwargs["json"]
+    assistant = next(item for item in payload["messages"] if item.get("tool_calls"))
+    tool_message = next(item for item in payload["messages"] if item["role"] == "tool")
+    assert assistant["tool_calls"][0]["id"]
+    assert tool_message["tool_call_id"] == assistant["tool_calls"][0]["id"]
+
+
+@patch("cybersec.infrastructure.adapters.openai_compat.requests.post")
+def test_openai_renders_unpaired_tool_result_as_user_text(mock_post):
+    mock_post.return_value = MagicMock(
+        json=lambda: {"choices": [{"message": {"role": "assistant", "content": "ok", "tool_calls": None}}]},
+        raise_for_status=lambda: None,
+    )
+    messages = [
+        Message(role="user", content="analiza"),
+        Message(role="tool", content="", tool_results=[
+            {"name": "scan_code_security", "content": "bandit ok"}
+        ]),
+    ]
+    OpenAICompatAdapter(base_url="http://lfm3:8080/v1", model="lfm3").chat(messages)
+    payload = mock_post.call_args.kwargs["json"]
+    assert all(item["role"] != "tool" for item in payload["messages"])
+    assert any(item["role"] == "user" and "bandit ok" in item["content"] for item in payload["messages"])
+
+
+@patch("cybersec.infrastructure.adapters.openai_compat.requests.post")
+def test_openai_sends_temperature_when_configured(mock_post):
+    mock_post.return_value = MagicMock(
+        json=lambda: {"choices": [{"message": {"role": "assistant", "content": "ok", "tool_calls": None}}]},
+        raise_for_status=lambda: None,
+    )
+    OpenAICompatAdapter(base_url="http://lfm3:8080/v1", model="lfm3", temperature=0).chat(
+        [Message(role="user", content="hola")]
+    )
+    assert mock_post.call_args.kwargs["json"]["temperature"] == 0
+
+
+def test_gemini_omits_parameters_for_tools_without_arguments():
+    """La API rechaza en algunas versiones un OBJECT con properties vacías."""
+    from cybersec.infrastructure.adapters.gemini import _to_fn_declaration
+    assert _to_fn_declaration({"name": "check_configs", "description": "x", "parameters": {}}).parameters is None

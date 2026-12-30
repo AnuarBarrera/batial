@@ -5,6 +5,9 @@
 
 services:
   lfm3:
-    command: ["--host", "0.0.0.0", "--port", "8080", "--ctx-size", "4096", "--temp", "0",
+    command: ["--host", "0.0.0.0", "--port", "8080", "--model", "/models/lfm3.gguf", "--ctx-size", "4096", "--temp", "0",
               "--n-predict", "256", "--jinja", "--reasoning", "off",
               "--device", "none", "--n-gpu-layers", "0"]
+  batial-lfm3:
+    environment:
+      LFM3_RUNTIME: cpu

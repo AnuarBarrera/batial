@@ -342,13 +342,13 @@ def test_agent_traces_tool_result_with_metadata():
     )
     tracer = MagicMock()
     agent = SecurityAgent(adapter=adapter, tool_registry={"read_code_snippet": tool}, tracer=tracer)
-    agent.run(ScanScope("localhost"))
+    agent.run(ScanScope("localhost", code_directory="/tmp"))
 
     tracer.record.assert_any_call(
         "tool_result",
         iteration=1,
         name="read_code_snippet",
-        args={"file_path": "/tmp/auth_service.py"},
+        args={"file_path": "/tmp/auth_service.py", "code_directory": "/tmp"},
         success=True,
         metadata={"file_path": "/tmp/auth_service.py", "lines": 3, "truncated": False},
         content_length=len(content),
@@ -697,7 +697,7 @@ def test_agent_does_not_inject_code_directory_for_other_tools():
     tool.execute.assert_called_once_with()
 
 
-def test_agent_does_not_inject_code_directory_when_scope_has_none():
+def test_agent_refuses_to_read_code_when_scope_has_no_code_directory():
     adapter = _adapter(
         Message(role="assistant", content="", tool_calls=[
             {"name": "read_code_snippet", "args": {"file_path": "/tmp/proyecto/app.py"}},
@@ -707,7 +707,7 @@ def test_agent_does_not_inject_code_directory_when_scope_has_none():
     tool = _tool("read_code_snippet", "contenido")
     agent = SecurityAgent(adapter=adapter, tool_registry={"read_code_snippet": tool})
     agent.run(ScanScope("localhost"))
-    tool.execute.assert_called_once_with(file_path="/tmp/proyecto/app.py")
+    tool.execute.assert_not_called()
 
 
 def test_prefetch_scopes_list_and_read_calls_to_code_directory():
@@ -992,6 +992,83 @@ def test_final_report_comes_from_strong_adapter_not_lfm3():
     # LFM3 nunca generó el reporte final
     worker.route.assert_not_called()
     assert "Reporte del supervisor fuerte" in result
+
+
+def test_baseline_reaches_supervisor_in_the_user_turn_and_failure_is_a_gap():
+    """El baseline va en el primer turno de usuario y un fallo queda como cobertura incompleta.
+
+    El auditor puede reescribir el informe y borrar la sección; el resultado
+    final igual conserva el gap.
+    """
+    scan_tool = _tool("scan_code_security", "bandit ok")
+    dep_tool = MagicMock()
+    dep_tool.name = "check_dependencies"
+    dep_tool.execute.side_effect = RuntimeError("pip-audit ausente")
+    adapter = _adapter(
+        Message(role="assistant", content="SIN HALLAZGOS"),
+        Message(role="assistant", content="SIN HALLAZGOS"),
+    )
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={"scan_code_security": scan_tool, "check_dependencies": dep_tool},
+    )
+    result, _ = agent.run(
+        ScanScope("localhost", code_directory="/tmp/proyecto", analysis_types=["code", "deps"])
+    )
+    first_messages = adapter.chat.call_args_list[0][0][0]
+    assert first_messages[0].role == "user"
+    assert "bandit ok" in first_messages[0].content
+    assert "pip-audit ausente" in first_messages[0].content
+    assert all(message.role != "tool" for message in first_messages)
+    assert "## GAPS DE EVIDENCIA" in result
+    assert "Cobertura incompleta" in result
+    assert "check_dependencies" in result
+
+
+def test_lfm3_route_trace_exposes_model_runtime_schema_and_outcome():
+    """La traza de la decisión distingue modelo, runtime, schema, finish_reason y estado."""
+    from cybersec.application.lfm3_decision_worker import LFM3DecisionWorker, RouteResult
+
+    worker = MagicMock(spec=LFM3DecisionWorker)
+    worker.route.return_value = RouteResult(
+        status="no_tool",
+        reason="ninguna tool aplica",
+        provider_metadata={
+            "finish_reason": "stop",
+            "response_kind": "assistant_text",
+            "tool_schema_sha256": "abc123",
+            "model": "AtomicChat/LFM3-1.7B-Uncensored-GGUF:AD-Q4_K_M",
+            "runtime": "cpu",
+        },
+        latency_seconds=0.2,
+    )
+    adapter = _adapter(
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "request_evidence", "args": {"request": "puertos", "reason": "no aplica"}}
+        ]),
+        Message(role="assistant", content="Informe."),
+        Message(role="assistant", content="Informe auditado."),
+    )
+    tracer = MagicMock()
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={},
+        tool_router=worker,
+        tracer=tracer,
+    )
+    result, _ = agent.run(ScanScope("localhost", analysis_types=["code"]))
+    decision = next(
+        call for call in tracer.record.call_args_list
+        if call.args and call.args[0] == "lfm3_route_decision"
+    )
+    assert decision.kwargs["status"] == "no_tool"
+    assert decision.kwargs["finish_reason"] == "stop"
+    assert decision.kwargs["response_kind"] == "assistant_text"
+    assert decision.kwargs["schema_hash"] == "abc123"
+    assert decision.kwargs["model"] == "AtomicChat/LFM3-1.7B-Uncensored-GGUF:AD-Q4_K_M"
+    assert decision.kwargs["runtime"] == "cpu"
+    assert "## GAPS DE EVIDENCIA" in result
+    assert "ninguna tool aplica" in result
 
 
 # ---------------------------------------------------------------------------

@@ -1,8 +1,9 @@
 import json
 import os
 import subprocess
+from pathlib import Path
 from cybersec.domain.tools import BaseTool, ToolResult
-from .code_reader import EXCLUDED_DIRS
+from .code_reader import EXCLUDED_DIRS, _within_directory
 
 _EXCLUDE_PATTERN = ",".join(f"*/{d}/*" for d in sorted(EXCLUDED_DIRS))
 _SEVERITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
@@ -12,7 +13,8 @@ MAX_RESULTS = 25
 
 def _tracked_files(directory: str) -> set | None:
     try:
-        p = subprocess.run(["git", "-C", directory, "ls-files", "."],
+        # Sin fsmonitor: la configuración del repo analizado no debe ejecutar programas.
+        p = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", directory, "ls-files", "."],
                             capture_output=True, text=True, timeout=15)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None
@@ -24,13 +26,21 @@ def _tracked_files(directory: str) -> set | None:
 class StaticAnalyzerTool(BaseTool):
     name = "scan_code_security"
 
-    def execute(self, directory: str = "", **kwargs) -> ToolResult:
+    def execute(self, directory: str = "", code_directory: str = None, **kwargs) -> ToolResult:
         if not directory:
             return self._error("Debes especificar 'directory'.")
+        if code_directory is not None and not _within_directory(Path(directory), code_directory):
+            return self._error(f"Directorio fuera del alcance analizado: {directory}")
+        if not Path(directory).is_dir():
+            return self._error(f"Directorio no existe: {directory}")
+        # Ruta absoluta: un nombre como "-oarchivo" nunca llega a bandit como opción.
+        directory = str(Path(directory).resolve())
 
         try:
             p = subprocess.run(
-                ["bandit", "-r", directory, "-f", "json", "-q", "-x", _EXCLUDE_PATTERN],
+                # --ini vacío: el .bandit del repo analizado podría silenciar reglas.
+                ["bandit", "-r", directory, "-f", "json", "-q", "-x", _EXCLUDE_PATTERN,
+                 "--ini", os.devnull],
                 capture_output=True, text=True, timeout=120,
             )
         except FileNotFoundError:

@@ -131,6 +131,21 @@ def test_target_read_only():
         "batial-lfm3 debe montar target ro"
 
 
+def test_cpu_and_vulkan_pass_model_path_and_runtime():
+    """CPU y Vulkan cargan el GGUF y declaran el runtime del worker."""
+    for override, runtime, device in (
+        ("compose.cpu.yaml", "cpu", "none"),
+        ("compose.vulkan.yaml", "vulkan", "Vulkan0"),
+    ):
+        cfg = _run_compose_config(override, profile="lfm3")
+        command = cfg["services"]["lfm3"].get("command", [])
+        assert command[command.index("--model") + 1] == "/models/lfm3.gguf"
+        assert command[command.index("--device") + 1] == device
+        env = cfg["services"]["batial-lfm3"].get("environment") or {}
+        assert env.get("LFM3_RUNTIME") == runtime
+        assert env.get("LFM3_BASE_URL") == "http://lfm3:8080/v1"
+
+
 def test_lfm3_profile_opt_in():
     """batial-lfm3 debe tener profile lfm3 (opt-in)."""
     cfg = _run_compose_config(profile="lfm3")

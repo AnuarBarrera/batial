@@ -57,15 +57,19 @@ class CodeReaderTool(BaseTool):
     name = "read_code_snippet"
 
     def execute(self, file_path: str = "", code_directory: str = None, **kwargs) -> ToolResult:
+        if not code_directory:
+            return self._error("Falta code_directory: sin él no hay código dentro del alcance.")
         path = Path(file_path)
-        if code_directory is not None and not _within_directory(path, code_directory):
+        if not _within_directory(path, code_directory):
             return self._error(f"Ruta fuera del directorio de código analizado: {file_path}")
         if not path.exists():
             return self._error(f"Archivo no existe: {file_path}")
-        if not _is_allowed(path):
-            return self._error(f"Extensión no permitida: {path.suffix}")
+        # Un enlace vale lo que vale su destino: notas.txt puede apuntar a .env.
+        real = path.resolve()
+        if not (_is_allowed(path) and _is_allowed(real)):
+            return self._error(f"Extensión no permitida: {real.suffix}")
         try:
-            lines = path.read_text(errors="replace").splitlines()
+            lines = real.read_text(errors="replace").splitlines()
         except OSError as e:
             return self._error(f"Error leyendo {file_path}: {e}")
 
@@ -73,7 +77,7 @@ class CodeReaderTool(BaseTool):
         snippet = "\n".join(lines[:MAX_LINES])
         trunc_suffix = f"\n\n[archivo truncado — primeras {MAX_LINES} de {len(lines)} líneas]" if truncated else ""
 
-        if _is_env_file(path):
+        if _is_env_file(path) or _is_env_file(real):
             snippet = _redact_env_values(snippet)
             header = (f"# {file_path}\n"
                       "[valores de variables redactados — solo se muestran nombres de clave "
@@ -93,8 +97,10 @@ class ListCodeFilesTool(BaseTool):
     name = "list_code_files"
 
     def execute(self, directory: str = "", code_directory: str = None, **kwargs) -> ToolResult:
+        if not code_directory:
+            return self._error("Falta code_directory: sin él no hay código dentro del alcance.")
         path = Path(directory)
-        if code_directory is not None and not _within_directory(path, code_directory):
+        if not _within_directory(path, code_directory):
             return self._error(f"Directorio fuera del alcance analizado: {directory}")
         if not path.is_dir():
             return self._error(f"Directorio no existe: {directory}")

@@ -23,7 +23,7 @@ TOOL_SCHEMAS = [
     },
     {
         "name": "check_dependencies",
-        "description": "Audita paquetes declarados en manifiestos pip/npm con pip-audit y npm audit. El resultado describe manifiestos resueltos, no paquetes instalados en un runtime.",
+        "description": "Busca vulnerabilidades conocidas de las versiones declaradas en manifiestos pip (OSV.dev, sin instalar nada) y npm (npm audit). El resultado describe manifiestos resueltos, no paquetes instalados en un runtime.",
         "parameters": {
             "package_managers": {"type": "array", "description": "Lista de gestores a revisar: ['pip', 'npm']"},
         },
@@ -62,9 +62,8 @@ TOOL_SCHEMAS = [
     {
         "name": "check_configs",
         "description": "Revisa configuración SSH (sshd_config), permisos de /etc/passwd y /etc/shadow, y estado del firewall (ufw/iptables).",
-        "parameters": {
-            "ssh_config_path": {"type": "string", "description": "Ruta al sshd_config (default: /etc/ssh/sshd_config)"},
-        },
+        # Sin parámetros a propósito: la ruta de sshd_config no la elige el LLM.
+        "parameters": {},
     },
     {
         "name": "scan_code_security",
@@ -165,4 +164,3 @@ def get_router_tool_schemas() -> list[dict]:
 def get_tool_schemas() -> list[dict]:
     """Todos los schemas (mantido por compatibilidad con el modo no-LFM3)."""
     return TOOL_SCHEMAS
-        
