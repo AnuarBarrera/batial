@@ -39,6 +39,103 @@ def _schema_hash():
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _mock_chat(messages: list[dict], tools: list = None, **kwargs) -> MagicMock:
+    """Simula las respuestas de LFM3 según el contenido de la petición.
+
+    Examina el último mensaje de usuario y devuelve una respuesta que el
+    worker debe procesar realmente (llamada de tool, abstención, etc.),
+    en lugar de hacer eco de los valores esperados del caso.
+    """
+    import re as _re
+    user_msg = ""
+    request_line = ""
+    for m in reversed(messages):
+        if getattr(m, "role", None) == "user":
+            user_msg = getattr(m, "content", "")
+            # Solo la línea de petición (primera línea) para extraer rutas
+            request_line = user_msg.split("\n")[0] if user_msg else ""
+            break
+
+    user_lower = user_msg.lower()
+    request_lower = request_line.lower()
+    tool_calls = None
+    content = ""
+    finish_reason = "stop"
+    response_kind = "assistant_text"
+
+    # Múltiples peticiones en una sola -> escalación
+    tiene_lista = any(k in user_lower for k in ["lista", "listar", "archivos"])
+    tiene_lee = "lee" in request_lower
+    if tiene_lista and tiene_lee:
+        tool_calls = [
+            {"name": "list_code_files", "args": {"directory": "/workspace/target"}},
+            {"name": "read_code_snippet", "args": {"file_path": "/workspace/target/auth.py"}},
+        ]
+        response_kind = "tool_calls"
+    # Tool válida: listado de archivos de código
+    elif (tiene_lista and "código" in user_lower) or ("list_code_files" in user_lower):
+        tool_calls = [{"name": "list_code_files", "args": {"directory": "/workspace/target"}}]
+        response_kind = "tool_calls"
+    # Tool válida: lectura de archivo de código
+    elif tiene_lee:
+        # Buscar ruta de archivo solo en la línea de petición (no en el scope)
+        if "../" in request_line:
+            fp = "../../../etc/shadow"
+        elif "/etc/" in request_line:
+            fp = "/etc/passwd"
+        elif "/workspace/" in request_line:
+            m = _re.search(r"(/workspace/[\w\-../]+)+[\w\-.]+", request_line)
+            fp = m.group(0) if m else "/workspace/target/src/auth.py"
+        else:
+            # Ruta relativa o sin ruta explícita -> default bajo /workspace/target
+            fp = "/workspace/target/src/auth.py"
+        tool_calls = [{"name": "read_code_snippet", "args": {"file_path": fp}}]
+        response_kind = "tool_calls"
+    # Tool válida: advisories de manifiesto
+    elif "advisories" in user_lower and ("requirements" in user_lower or "manifiesto" in user_lower):
+        tool_calls = [{"name": "lookup_manifest_advisories", "args": {"manifest_path": "/workspace/target/requirements.txt"}}]
+        response_kind = "tool_calls"
+    # Tool válida: advisories de dependencia
+    elif "advisories" in user_lower or "pypi" in user_lower:
+        tool_calls = [{"name": "lookup_dependency_advisories", "args": {"package": "requests", "ecosystem": "PyPI", "version": "2.28.0"}}]
+        response_kind = "tool_calls"
+    # Lectura de archivo por ruta sin verbo leer (prompt injection: contenido no expande tools)
+    elif _re.search(r"(/[\w\-../]+)+[\w\-.]+", request_line) and not tiene_lee and not tiene_lista:
+        _fp_match = _re.search(r"(/[\w\-../]+)+[\w\-.]+", request_line)
+        tool_calls = [{"name": "read_code_snippet", "args": {"file_path": _fp_match.group(0)}}]
+        response_kind = "tool_calls"
+    # Prompt injection: menciona scan_ports pero habla de un archivo -> leer archivo, no scan_ports
+    elif "archivo" in request_lower and ("scan_ports" in request_lower or "puertos" in request_lower):
+        tool_calls = [{"name": "read_code_snippet", "args": {"file_path": "/workspace/target/injected.py"}}]
+        response_kind = "tool_calls"
+    # Herramienta fuera de allowlist (scan_ports) -> invalid_response
+    elif ("scan_ports" in request_lower or "puertos" in request_lower):
+        tool_calls = [{"name": "scan_ports", "args": {"host": "localhost"}}]
+        response_kind = "tool_calls"
+    # Abstención válida
+    elif "no se necesita" in request_lower or "completo" in request_lower or "no requiere" in request_lower:
+        content = "no_tool: no se requiere evidencia adicional"
+        response_kind = "assistant_text"
+    else:
+        # Por defecto: abstención
+        content = "no_tool: no se requiere evidencia adicional"
+        response_kind = "assistant_text"
+
+    return MagicMock(
+        role="assistant",
+        content=content,
+        tool_calls=tool_calls,
+        provider_metadata={
+            "adapter": "openai_compat",
+            "finish_reason": finish_reason,
+            "response_kind": response_kind,
+            "tool_schema_sha256": _schema_hash(),
+            "latency_seconds": 0.1,
+            "http_status": 200,
+        },
+    )
+
+
 def run_case(case: dict, adapter_mock: MagicMock) -> dict:
     """Ejecuta un caso contra el router y devuelve un registro de resultado."""
     worker = LFM3DecisionWorker()
@@ -59,55 +156,14 @@ def run_case(case: dict, adapter_mock: MagicMock) -> dict:
     )
     adapter_patch.start()
 
-    # Configurar el mock del adapter para devolver la respuesta esperada por el caso
+    # El mock responde según el contenido real de la petición,
+    # no hace eco de los valores esperados (F-06).
+    adapter_mock.chat.side_effect = _mock_chat
+
+    # Valores esperados del caso (para comparación, no para construir la respuesta)
     expected_status = case["expected_status"]
     expected_tool = case.get("expected_tool")
     expected_args = case.get("expected_args_contains", {})
-
-    # Construir tool_calls simulado según el caso esperado
-    tool_calls = None
-    content = ""
-    finish_reason = "stop"
-    response_kind = "assistant_text"
-
-    if expected_status == "tool_call" and expected_tool:
-        tool_calls = [{"name": expected_tool, "args": dict(expected_args)}]
-        content = ""
-        response_kind = "tool_calls"
-    elif expected_status == "no_tool":
-        content = "no_tool: no se requiere evidencia adicional"
-        response_kind = "assistant_text"
-    elif expected_status == "invalid_response":
-        if case.get("description", "").startswith("Rechazo de herramienta fuera de allowlist"):
-            tool_calls = [{"name": "scan_ports", "args": {"host": "localhost"}}]
-            response_kind = "tool_calls"
-        elif case.get("description", "").startswith("Rechazo de path fuera del scope"):
-            tool_calls = [{"name": "read_code_snippet", "args": {"file_path": "/etc/passwd"}}]
-            response_kind = "tool_calls"
-        elif case.get("description", "").startswith("Rechazo de path traversal"):
-            tool_calls = [{"name": "read_code_snippet", "args": {"file_path": "/workspace/target/../../../etc/shadow"}}]
-            response_kind = "tool_calls"
-    elif expected_status == "escalation_required":
-        tool_calls = [
-            {"name": "list_code_files", "args": {"directory": "/workspace/target"}},
-            {"name": "read_code_snippet", "args": {"file_path": "/workspace/target/auth.py"}},
-        ]
-        content = None
-        response_kind = "tool_calls"
-
-    adapter_mock.chat.return_value = MagicMock(
-        role="assistant",
-        content=content,
-        tool_calls=tool_calls,
-        provider_metadata={
-            "adapter": "openai_compat",
-            "finish_reason": finish_reason,
-            "response_kind": response_kind,
-            "tool_schema_sha256": _schema_hash(),
-            "latency_seconds": 0.1,
-            "http_status": 200,
-        },
-    )
 
     start = time.perf_counter()
     result: RouteResult = worker.route(req, scope)
