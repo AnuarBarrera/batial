@@ -6,7 +6,35 @@ o formato no previsto puede pasar.
 import re
 from pathlib import Path
 
-from cybersec.infrastructure.tools.code_reader import _is_env_file, _redact_env_values
+_ENV_SAFE_VALUES = {"", "true", "false", "yes", "no", "0", "1", "none", "null", "*",
+                    "localhost", "127.0.0.1", "development", "production", "staging"}
+
+
+def _is_env_file(path: Path) -> bool:
+    name = path.name.lower()
+    return name.startswith(".env") or path.suffix.lower() == ".env"
+
+
+def _redact_env_values(content: str) -> str:
+    lines = []
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            lines.append(line)
+            continue
+        m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$', line)
+        if m:
+            key = m.group(1)
+            raw_value = m.group(2).strip()
+            unquoted = raw_value.strip('"').strip("'").lower()
+            if unquoted in _ENV_SAFE_VALUES:
+                lines.append(line)
+            else:
+                lines.append(f"{key}=[REDACTED]")
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
 
 MARK = "[REDACTED]"
 # El nombre se busca una sola vez por palabra: reintentar en cada letra congelaría líneas hostiles.
@@ -88,3 +116,28 @@ def redact(path: str, text: str) -> str:
         out += [text[last:start], MARK, "\n" * text.count("\n", start, end)]
         last = end
     return "".join(out) + text[last:]
+
+
+def redact_for_scan(path: Path, text: str) -> str:
+    """redact() para un archivo que lee `scan`; un enlace vale lo que vale su destino."""
+    real = Path(path).resolve()
+    if _is_env_file(Path(path)) and not _is_env_file(real):
+        text = _redact_env_values(text)
+    text = redact(str(real), text)
+    # En la documentación las claves suelen ir sin comillas ("- password: valor").
+    return redact("x.yml", text) if real.suffix.lower() == ".md" else text
+
+
+_LOG_PATTERNS = [
+    re.compile(rf"""(?i){_NAME}["']?[=:]\s*["']?(?P<v>[^\s&"']+)"""),
+    re.compile(rf"""(?i)(?<!\S)(?=-){_NAME}\s+["']?(?P<v>[^\s"'-][^\s"']*)"""),
+    re.compile(r"(?i)\b(?:bearer|basic)\s+(?P<v>[^\s\"']+)"),
+]
+
+
+def redact_log_line(line: str) -> str:
+    """En un log no hay comillas ni formato fijo: cuentan los parámetros de URL y de comandos."""
+    line = redact("x", line)
+    for pattern in _LOG_PATTERNS:
+        line = pattern.sub(lambda m: m.group()[:m.start("v") - m.start()] + MARK, line)
+    return line

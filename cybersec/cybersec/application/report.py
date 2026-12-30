@@ -130,7 +130,7 @@ def format_report_text(report: SecurityReport, patch_paths: dict[str, str] | Non
                 "",
                 f"  Explicación: {f.patch_explanation}",
                 "",
-                f.patch_diff,
+                f.patch_preview or f.patch_diff,
                 "",
             ]
 

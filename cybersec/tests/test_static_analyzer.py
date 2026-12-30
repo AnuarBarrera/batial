@@ -44,10 +44,10 @@ def test_no_issues(mock_run, tmp_path):
 
 
 @patch("cybersec.infrastructure.tools.static_analyzer.subprocess.run")
-def test_bandit_not_installed_graceful(mock_run, tmp_path):
+def test_missing_bandit_is_not_reported_as_clean(mock_run, tmp_path):
     mock_run.side_effect = FileNotFoundError()
     r = StaticAnalyzerTool().execute(directory=str(tmp_path))
-    assert r.success is True
+    assert r.success is False
     assert "bandit" in r.content.lower()
 
 

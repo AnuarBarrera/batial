@@ -3,6 +3,7 @@ import logging
 from collections import defaultdict
 from pathlib import Path
 from cybersec.domain.tools import BaseTool, ToolResult
+from cybersec.infrastructure.redaction import redact_log_line
 
 logger = logging.getLogger(__name__)
 
@@ -60,9 +61,9 @@ class LogAnalyzerTool(BaseTool):
                     if _NGINX_5XX.search(line):
                         errors_5xx_count += 1
                         if len(errors_5xx) < SHOWN_5XX:
-                            errors_5xx.append(line.strip())
+                            errors_5xx.append(redact_log_line(line.strip()))
                     if _SUDO.search(line) and len(sudo_events) < SHOWN_SUDO:
-                        sudo_events.append(line.strip())
+                        sudo_events.append(redact_log_line(line.strip()))
             except OSError as e:
                 logger.warning(f"No se pudo leer {path}: {e}")
                 unread.append((path, e.strerror or type(e).__name__))

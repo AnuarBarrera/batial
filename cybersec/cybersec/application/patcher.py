@@ -5,6 +5,7 @@ import secrets
 from pathlib import Path
 from cybersec.domain.entities import Finding
 from cybersec.domain.llm_adapter import LLMAdapter, Message
+from cybersec.infrastructure.redaction import MARK, redact_for_scan
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,10 @@ el resto del archivo por techos de versión (<, <=) en otras líneas que
 dependan del paquete que vas a subir, y ajusta esas líneas también si es
 necesario para que el archivo siga siendo instalable — no generes un parche
 que deje el manifiesto en un estado con dependencias incompatibles entre sí.
+
+[REDACTED] oculta un posible secreto. Copia tal cual las líneas de contexto o
+eliminadas que lo contengan, y no lo escribas en líneas nuevas: léelo de una
+variable de entorno o del gestor de secretos del proyecto.
 
 Responde ÚNICAMENTE con un bloque ```json con un objeto con las claves:
 - "diff": el parche completo en formato unified diff (git diff estándar,
@@ -118,6 +123,29 @@ def _only_touches(diff_text: str, path: str) -> str | None:
     return "\n".join(out) if headers == ["---", "+++"] else None
 
 
+def _restore_secrets(diff_text: str, path: Path) -> str | None:
+    """Devuelve al diff las líneas reales que el modelo vio ocultas; None si no se puede.
+
+    Solo se usa en local, para que el parche coincida con el archivo.
+    """
+    original = path.read_text(errors="replace")
+    real: dict[str, set[str]] = {}
+    for shown, line in zip(redact_for_scan(path, original).splitlines(), original.splitlines()):
+        if MARK in shown:
+            real.setdefault(shown, set()).add(line)
+    if all(lines == {shown} for shown, lines in real.items()):
+        return diff_text  # no se ocultó nada: la marca, si aparece, es texto del archivo
+    out = []
+    for line in diff_text.splitlines():
+        if MARK in line and line[:1] in (" ", "+", "-"):
+            candidates = real.get(line[1:], set())
+            if len(candidates) != 1:
+                return None
+            line = line[0] + next(iter(candidates))
+        out.append(line)
+    return "\n".join(out)
+
+
 def _parse_json_block(text: str) -> dict | None:
     match = _JSON_BLOCK_RE.search(text)
     if not match:
@@ -182,7 +210,13 @@ class PatchProposer:
                 logger.warning("Parche descartado para %s: toca algo más que %s", finding.id, relative)
                 finding.patch_status = "error"
                 return
-            finding.patch_diff = _fix_hunk_headers(diff)
+            applicable = _restore_secrets(diff, full_path)
+            if applicable is None:
+                logger.warning("Parche descartado para %s: depende de un valor oculto", finding.id)
+                finding.patch_status = "error"
+                return
+            finding.patch_diff = _fix_hunk_headers(applicable)
+            finding.patch_preview = _fix_hunk_headers(diff)
             finding.patch_explanation = (data or {}).get("explanation", "")
             finding.patch_status = "proposed"
         except Exception:

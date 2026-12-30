@@ -1,14 +1,17 @@
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from cybersec.domain.tools import BaseTool, ToolResult
+from cybersec.infrastructure.redaction import MARK
 from .code_reader import EXCLUDED_DIRS, _within_directory
 
 _EXCLUDE_PATTERN = ",".join(f"*/{d}/*" for d in sorted(EXCLUDED_DIRS))
 _SEVERITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 _SEVERITY_ICONS = {"HIGH": "🔴", "MEDIUM": "🟠", "LOW": "🟡"}
 MAX_RESULTS = 25
+_QUOTES_PASSWORD = {"B105", "B106", "B107"}  # su mensaje cita la contraseña encontrada
 
 
 def _tracked_files(directory: str) -> set | None:
@@ -44,10 +47,8 @@ class StaticAnalyzerTool(BaseTool):
                 capture_output=True, text=True, timeout=120,
             )
         except FileNotFoundError:
-            return ToolResult(
-                content="ℹ️  bandit no disponible. Instala con: pip install bandit",
-                tool_name=self.name, success=True,
-            )
+            # No es un "todo limpio": el código quedó sin analizar y debe constar como gap.
+            return self._error("bandit no disponible. Instala con: pip install bandit")
         except subprocess.TimeoutExpired:
             return self._error(f"bandit excedió el tiempo límite analizando {directory}.")
 
@@ -80,9 +81,12 @@ class StaticAnalyzerTool(BaseTool):
         for r in results[:MAX_RESULTS]:
             sev = r.get("issue_severity", "UNKNOWN")
             icon = _SEVERITY_ICONS.get(sev, "⚪")
+            text = r.get("issue_text") or ""
+            if r.get("test_id") in _QUOTES_PASSWORD:
+                text = re.sub(r"'.*'", f"'{MARK}'", text, flags=re.DOTALL)
             line = (
                 f"  {icon} [{sev}] {r.get('test_id')} {r.get('test_name')} — "
-                f"{r.get('filename')}:{r.get('line_number')} — {r.get('issue_text')}"
+                f"{r.get('filename')}:{r.get('line_number')} — {text}"
             )
             if tracked is not None:
                 rel = os.path.relpath(r.get("filename", ""), directory)

@@ -23,6 +23,7 @@ class Finding:
     accepted_reason: str = ""
     file_path: str = ""         # ruta del archivo afectado (Fase 2a, la llena el LLM)
     patch_diff: str = ""        # unified diff propuesto (Fase 2a, lo llena PatchProposer)
+    patch_preview: str = ""     # el mismo diff con los secretos ocultos, para mostrar o enviar
     patch_explanation: str = "" # explicación en lenguaje no técnico
     patch_status: str = ""      # "" | "proposed" | "not_applicable" | "error"
 

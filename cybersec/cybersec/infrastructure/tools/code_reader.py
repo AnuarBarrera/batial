@@ -1,7 +1,7 @@
 import os
-import re
 from pathlib import Path
 from cybersec.domain.tools import BaseTool, ToolResult
+from cybersec.infrastructure.redaction import _is_env_file, redact_for_scan
 
 MAX_LINES = 1000
 MAX_FILES = 500
@@ -9,15 +9,6 @@ ALLOWED_EXTENSIONS = {".py", ".js", ".ts", ".go", ".rb", ".php", ".java", ".sh",
                       ".yaml", ".yml", ".env", ".conf", ".cfg", ".ini", ".toml", ".md", ".txt"}
 EXCLUDED_DIRS = {".git", "node_modules", "__pycache__", "venv", ".venv", "dist", "build", ".pytest_cache",
                   ".superpowers"}
-
-_ENV_SAFE_VALUES = {"", "true", "false", "yes", "no", "0", "1", "none", "null", "*",
-                    "localhost", "127.0.0.1", "development", "production", "staging"}
-
-
-def _is_env_file(path: Path) -> bool:
-    name = path.name.lower()
-    return name.startswith(".env") or path.suffix.lower() == ".env"
-
 
 def _is_allowed(path: Path) -> bool:
     return path.suffix.lower() in ALLOWED_EXTENSIONS or _is_env_file(path)
@@ -30,27 +21,6 @@ def _within_directory(path: Path, base_directory: str) -> bool:
     except OSError:
         return False
     return resolved.is_relative_to(base)
-
-
-def _redact_env_values(content: str) -> str:
-    lines = []
-    for line in content.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            lines.append(line)
-            continue
-        m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$', line)
-        if m:
-            key = m.group(1)
-            raw_value = m.group(2).strip()
-            unquoted = raw_value.strip('"').strip("'").lower()
-            if unquoted in _ENV_SAFE_VALUES:
-                lines.append(line)
-            else:
-                lines.append(f"{key}=[REDACTED]")
-        else:
-            lines.append(line)
-    return "\n".join(lines)
 
 
 class CodeReaderTool(BaseTool):
@@ -69,7 +39,8 @@ class CodeReaderTool(BaseTool):
         if not (_is_allowed(path) and _is_allowed(real)):
             return self._error(f"Extensión no permitida: {real.suffix}")
         try:
-            lines = real.read_text(errors="replace").splitlines()
+            # Se oculta antes de truncar: un corte a mitad de una llave la dejaría irreconocible.
+            lines = redact_for_scan(path, real.read_text(errors="replace")).splitlines()
         except OSError as e:
             return self._error(f"Error leyendo {file_path}: {e}")
 
@@ -78,7 +49,6 @@ class CodeReaderTool(BaseTool):
         trunc_suffix = f"\n\n[archivo truncado — primeras {MAX_LINES} de {len(lines)} líneas]" if truncated else ""
 
         if _is_env_file(path) or _is_env_file(real):
-            snippet = _redact_env_values(snippet)
             header = (f"# {file_path}\n"
                       "[valores de variables redactados — solo se muestran nombres de clave "
                       "y valores no sensibles (true/false, localhost, vacíos)]\n```env\n")

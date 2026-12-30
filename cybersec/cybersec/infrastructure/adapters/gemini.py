@@ -168,6 +168,10 @@ class GeminiAdapter(LLMAdapter):
                 thinking_tokens=thinking if isinstance(thinking, int) else 0,
             )
 
+        candidates = getattr(response, "candidates", None)
+        finish = getattr(candidates[0], "finish_reason", None) if isinstance(candidates, list) and candidates else None
+        metadata = {"finish_reason": getattr(finish, "name", None)}
+
         if response.function_calls:
             tool_calls = []
             for part in response.candidates[0].content.parts:
@@ -176,5 +180,6 @@ class GeminiAdapter(LLMAdapter):
                     if part.thought_signature is not None:
                         tc["thought_signature"] = part.thought_signature
                     tool_calls.append(tc)
-            return Message(role="assistant", content="", tool_calls=tool_calls, token_usage=usage)
-        return Message(role="assistant", content=response.text or "", token_usage=usage)
+            return Message(role="assistant", content="", tool_calls=tool_calls, token_usage=usage,
+                           provider_metadata=metadata)
+        return Message(role="assistant", content=response.text or "", token_usage=usage, provider_metadata=metadata)

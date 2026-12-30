@@ -1,5 +1,6 @@
 from pathlib import Path
 from cybersec import config
+from cybersec.infrastructure.redaction import redact_for_scan
 
 CONTEXT_FILES = ["CLAUDE.md", "GEMINI.md", "AGENTS.md", "memory.md"]
 EXCEPTIONS_FILENAME = ".cybersec-exceptions.md"
@@ -22,7 +23,7 @@ def load_project_context(code_directory: str | None) -> str:
         path = base / filename
         if not _readable(path, base):
             continue
-        content = path.read_text(errors="replace").strip()
+        content = redact_for_scan(path, path.read_text(errors="replace")).strip()
         if not content:
             continue
         if len(content) > MAX_CHARS_PER_FILE:
