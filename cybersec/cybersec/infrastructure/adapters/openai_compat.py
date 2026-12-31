@@ -1,5 +1,4 @@
 import hashlib
-import ipaddress
 import json
 import logging
 import re
@@ -8,6 +7,7 @@ from urllib.parse import urlsplit
 
 import requests
 from cybersec.domain.llm_adapter import LLMAdapter, Message, TokenUsage
+from cybersec.infrastructure.local_ranker import _is_private
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +109,7 @@ def _require_safe_url(url: str) -> None:
     if parts.scheme == "https" and host:
         return
     try:
-        own = ipaddress.ip_address(host).is_private
+        own = _is_private(host)
     except ValueError:
         # Un nombre sin puntos es un servicio de Docker o un equipo de la red local.
         own = host == "host.docker.internal" or bool(re.fullmatch(r"[a-z][a-z0-9_-]*", host))

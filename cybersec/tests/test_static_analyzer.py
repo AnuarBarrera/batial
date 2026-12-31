@@ -90,11 +90,11 @@ def test_truncates_results_beyond_max(mock_run, tmp_path):
     results = [
         {"filename": f"f{i}.py", "issue_severity": "LOW", "test_id": "B311",
          "test_name": "blacklist", "issue_text": "y", "line_number": i}
-        for i in range(30)
+        for i in range(230)
     ]
     mock_run.return_value = MagicMock(returncode=1, stdout=json.dumps({"results": results}), stderr="")
     r = StaticAnalyzerTool().execute(directory=str(tmp_path))
-    assert "adicionales" in r.content
+    assert "omitidos" in r.content
 
 
 def test_git_config_of_the_analyzed_repo_cannot_run_programs(tmp_path):

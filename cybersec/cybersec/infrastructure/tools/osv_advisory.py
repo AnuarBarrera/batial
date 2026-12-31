@@ -7,6 +7,7 @@ from pathlib import Path
 import requests
 
 from cybersec.domain.tools import BaseTool, ToolResult
+from cybersec.infrastructure.tools.code_reader import MAX_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +174,11 @@ class OsvManifestAdvisoryTool(BaseTool):
         pins = []
         skipped = []
         try:
-            lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
+            with resolved.open("rb") as f:
+                raw_manifest = f.read(MAX_BYTES + 1)
+            if len(raw_manifest) > MAX_BYTES:
+                raise OSError(f"supera el máximo de {MAX_BYTES} bytes")
+            lines = raw_manifest.decode("utf-8", errors="replace").splitlines()
         except OSError as exc:
             return ToolResult(
                 content=f"No se pudo leer el manifiesto: {exc}",

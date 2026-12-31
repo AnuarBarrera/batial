@@ -40,7 +40,7 @@ def _is_local(host: str) -> bool:
 def _is_private(address: str) -> bool:
     ip = ipaddress.ip_address(address)
     # Link-local incluye los metadatos de la nube (169.254.169.254).
-    return ip.is_loopback or (ip.is_private and not ip.is_unspecified and not ip.is_link_local)
+    return ip.is_loopback or (ip.is_private and not (ip.is_unspecified or ip.is_link_local or ip.is_reserved))
 
 
 class LocalRanker:

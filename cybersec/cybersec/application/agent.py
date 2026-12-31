@@ -297,7 +297,7 @@ class SecurityAgent:
         return list(self._context_notes)
 
     def _handle_note_context(self, args: dict) -> tuple[str, bool]:
-        note = (args.get("note") or "").strip()
+        note = redact("x", str(args.get("note") or "")).strip()
         if not note:
             return "note_context requiere el parámetro 'note' (no puede estar vacío).", False
         if len(self._context_notes) >= MAX_CONTEXT_NOTES:

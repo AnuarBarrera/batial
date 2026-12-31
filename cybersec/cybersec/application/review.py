@@ -424,7 +424,7 @@ class ReviewEngine:
             if text is None:
                 continue
             self._notify(f"Prioridad local {n}/{len(queue)}: {path}")
-            chunk["score"] = self.ranker.score(path, split_chunks(text, path)[index].text[:RANK_CHARS])
+            chunk["score"] = self.ranker.score(path, self._redacted_chunk(path, text, index)[:RANK_CHARS])
             misses = misses + 1 if chunk["score"] is None else 0
             if misses == 3:
                 result.errors.append("El modelo local no responde; el orden usa solo escáneres y rutas.")

@@ -122,7 +122,7 @@ def cli():
 @click.option("--code-dir", default=None, help="Directorio de código a analizar")
 @click.option("--type", "types", multiple=True,
               type=click.Choice(["network", "logs", "deps", "code", "config"]),
-              help="Tipo de análisis (repetible). Default: todos.")
+              help="Tipo de análisis (repetible). Default: todos (code solo con --code-dir).")
 @click.option("--email", default=None, help="Email para recibir el reporte")
 @click.option("--adapter", default="gemini",
               type=click.Choice(["gemini", "openai", "vertex", "anthropic-vertex"]),
@@ -191,7 +191,7 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
         target_host=host,
         log_files=list(logs),
         code_directory=code_dir,
-        analysis_types=list(types) or ["network", "logs", "deps", "config"],
+        analysis_types=list(types) or ["network", "logs", "deps", "config", *(["code"] if code_dir else [])],
         email_report_to=email,
     )
 

@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 from cybersec.domain.tools import BaseTool, ToolResult
-from cybersec.infrastructure.redaction import _is_env_file, redact_for_scan
+from cybersec.infrastructure.redaction import _is_dockerfile, _is_env_file, redact_for_scan
 
 MAX_LINES = 1000
 MAX_FILES = 500
@@ -12,7 +12,7 @@ EXCLUDED_DIRS = {".git", "node_modules", "__pycache__", "venv", ".venv", "dist",
                   ".superpowers"}
 
 def _is_allowed(path: Path) -> bool:
-    return path.suffix.lower() in ALLOWED_EXTENSIONS or _is_env_file(path)
+    return path.suffix.lower() in ALLOWED_EXTENSIONS or _is_env_file(path) or _is_dockerfile(str(path))
 
 
 def _within_directory(path: Path, base_directory: str) -> bool:
