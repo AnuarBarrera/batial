@@ -14,6 +14,7 @@ from cybersec.application.report import format_report_text
 from cybersec.domain.entities import Finding, ScanScope, SecurityReport
 from cybersec.domain.llm_adapter import Message
 from cybersec.domain.tools import ToolResult
+from cybersec.infrastructure.bandit_scan import scan_python
 from cybersec.infrastructure.redaction import redact_log_line
 from cybersec.infrastructure.tools.code_reader import CodeReaderTool
 from cybersec.infrastructure.tools.log_analyzer import LogAnalyzerTool
@@ -196,3 +197,24 @@ def test_empty_final_report_is_reported_as_a_gap():
     llm = ScriptedLLM(_call("x"), Message(role="assistant", content=""))
     report, _ = SecurityAgent(llm, {}, max_iterations=1).run(ScanScope("localhost", analysis_types=["logs"]))
     assert "GAPS DE EVIDENCIA" in report and "vacía" in report
+
+
+# --- Hallazgos F001 y F002 del scan del 2026-12-31 ---
+
+def test_review_scanner_does_not_store_the_password_bandit_quotes(tmp_path):
+    (tmp_path / "a.py").write_text("password = 'abc9'\n")
+    found, failed = scan_python(tmp_path, ["a.py"])
+    assert not failed and found[0]["title"].startswith("B105")
+    assert "abc9" not in str(found)
+
+
+def test_patch_files_are_private_and_do_not_follow_links(repo, tmp_path):
+    finding = _propose(repo, _diff(" import os", '-PASSWORD = "[REDACTED]"', "+PASSWORD = None", " DEBUG = True"))
+    path = Path(write_patch_files([finding], str(tmp_path / "out"))["F001"])
+    assert path.stat().st_mode & 0o777 == 0o600
+    victim = tmp_path / "ajeno.txt"
+    victim.write_text("intacto")
+    path.unlink()
+    path.symlink_to(victim)
+    write_patch_files([finding], str(tmp_path / "out"))
+    assert victim.read_text() == "intacto" and not path.is_symlink()

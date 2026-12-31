@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from cybersec.infrastructure.redaction import redact_bandit
+
 BATCH = 200
 
 
@@ -27,6 +29,6 @@ def scan_python(root, paths) -> tuple[list[dict], dict[str, str]]:
         for r in data.get("results", []):
             cwe = (r.get("issue_cwe") or {}).get("id")
             found.append({"path": Path(r["filename"]).relative_to(root).as_posix(), "line": r["line_number"],
-                          "title": f"{r['test_id']} {r['issue_text']}", "severity": r["issue_severity"].capitalize(),
+                          "title": f"{r['test_id']} {redact_bandit(r['test_id'], r['issue_text'])}", "severity": r["issue_severity"].capitalize(),
                           "cwe": f"CWE-{cwe}" if cwe else "", "source": "bandit"})
     return found, failed

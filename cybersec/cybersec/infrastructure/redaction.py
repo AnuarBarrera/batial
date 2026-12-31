@@ -141,3 +141,8 @@ def redact_log_line(line: str) -> str:
     for pattern in _LOG_PATTERNS:
         line = pattern.sub(lambda m: m.group()[:m.start("v") - m.start()] + MARK, line)
     return line
+
+
+def redact_bandit(rule: str, text: str) -> str:
+    """El mensaje de estas reglas cita la contraseña encontrada."""
+    return re.sub(r"'.*'", f"'{MARK}'", text, flags=re.DOTALL) if rule in ("B105", "B106", "B107") else text

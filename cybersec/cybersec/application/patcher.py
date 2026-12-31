@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 import secrets
 from pathlib import Path
@@ -243,6 +244,13 @@ def _slugify(text: str, max_len: int = 40) -> str:
     return slug[:max_len].rstrip("-") or "patch"
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Un parche puede llevar el secreto que elimina: solo lo lee su dueño y nunca se sigue un enlace."""
+    path.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+        file.write(text.encode("utf-8", "surrogateescape"))
+
+
 def write_patch_files(findings: list[Finding], patch_dir: str) -> dict[str, str]:
     proposed = [f for f in findings if f.patch_status == "proposed"]
     if not proposed:
@@ -257,10 +265,10 @@ def write_patch_files(findings: list[Finding], patch_dir: str) -> dict[str, str]
         content = (validated.patch_diff if validated else "") or finding.patch_diff
         if not content.endswith("\n"):
             content += "\n"
-        full_path.write_bytes(content.encode("utf-8", "surrogateescape"))
+        _write_private(full_path, content)
         if validated and validated.rollback_diff:
             rollback = full_path.with_suffix(".rollback.patch")
-            rollback.write_bytes(validated.rollback_diff.encode("utf-8", "surrogateescape"))
+            _write_private(rollback, validated.rollback_diff)
             finding.rollback_path = str(rollback)
         paths[finding.id] = str(full_path)
     return paths
