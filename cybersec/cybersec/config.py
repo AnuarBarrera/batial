@@ -6,11 +6,11 @@ load_dotenv()
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL: str = os.getenv("GEMINI_MODEL") or "gemini-4-neon"
 GEMINI_AUDIT_MODEL: str = os.getenv("GEMINI_AUDIT_MODEL", "gemini-3.5-flash")
-GOOGLE_CLOUD_PROJECT: str = os.getenv("GOOGLE_CLOUD_PROJECT", "agente-cosmic")
+GOOGLE_CLOUD_PROJECT: str = os.getenv("GOOGLE_CLOUD_PROJECT", "")
 GOOGLE_CLOUD_LOCATION: str = os.getenv("GOOGLE_CLOUD_LOCATION") or "global"
 GEMINI_VERTEX_MODEL: str = os.getenv("GEMINI_VERTEX_MODEL") or "gemini-4-neon"
 GEMINI_VERTEX_AUDIT_MODEL: str = os.getenv("GEMINI_VERTEX_AUDIT_MODEL", "gemini-2.5-flash")
-ANTHROPIC_VERTEX_PROJECT: str = os.getenv("ANTHROPIC_VERTEX_PROJECT", "agente-cosmic")
+ANTHROPIC_VERTEX_PROJECT: str = os.getenv("ANTHROPIC_VERTEX_PROJECT") or GOOGLE_CLOUD_PROJECT
 ANTHROPIC_VERTEX_REGION: str = os.getenv("ANTHROPIC_VERTEX_REGION", "us-east5")
 ANTHROPIC_VERTEX_MODEL: str = os.getenv("ANTHROPIC_VERTEX_MODEL", "claude-sonnet-4-5")
 ANTHROPIC_VERTEX_AUDIT_MODEL: str = os.getenv("ANTHROPIC_VERTEX_AUDIT_MODEL", "claude-sonnet-4-5")

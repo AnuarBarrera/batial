@@ -64,7 +64,7 @@ def test_trace_does_not_follow_links(tmp_path):
 
 
 def _report(reason, exceptions=""):
-    finding = {"title": "Clave", "severity": "High", "status": "accepted", "accepted_reason": reason}
+    finding = {"title": "Puerto 8000 abierto", "severity": "High", "status": "accepted", "accepted_reason": reason}
     text = f"HALLAZGOS_JSON:\n```json\n{json.dumps([finding])}\n```\n"
     return ReportGenerator().from_agent_output(text, ScanScope("localhost"), exceptions=exceptions).findings[0]
 

@@ -15,7 +15,7 @@ from cybersec.infrastructure.tools.registry import get_registry
 from cybersec.infrastructure.tracing import RunTracer
 from cybersec.application.agent import SecurityAgent
 from cybersec.application.context_loader import (
-    EXCEPTIONS_FILENAME, load_project_context, load_exceptions, write_context_notes, format_context_notes,
+    EXCEPTIONS_FILENAME, load_project_context, load_exceptions, read_exceptions, write_context_notes, format_context_notes,
 )
 from cybersec.application.lfm3_decision_worker import LFM3DecisionWorker
 from cybersec.application.report import ReportGenerator, format_report_text
@@ -74,6 +74,9 @@ def _print_token_summary(usage, adapter: str, model: str | None) -> None:
 
 def _build_adapter(adapter_name: str, model: str = None, temperature: float = None, location: str = None,
                     top_p: float = None, top_k: int = None, **gemini_options):
+    project = {"vertex": config.GOOGLE_CLOUD_PROJECT, "anthropic-vertex": config.ANTHROPIC_VERTEX_PROJECT}
+    if not project.get(adapter_name, "no aplica"):
+        raise click.UsageError("Indica tu proyecto de Google Cloud en .env: GOOGLE_CLOUD_PROJECT=tu-proyecto")
     if adapter_name == "anthropic-vertex":
         from cybersec.infrastructure.adapters.anthropic_vertex import AnthropicVertexAdapter
         return AnthropicVertexAdapter(
@@ -154,7 +157,7 @@ def cli():
                    "con archivo identificado. Requiere --code-dir.")
 @click.option("--patch-dir", default=None,
               help="Directorio donde guardar los .patch generados. "
-                   "Default: ./patches (solo si --propose-patches).")
+                   "Debe estar fuera del proyecto. Default: ~/.local/state/batial/patches/.")
 @click.option("--validate-patches", is_flag=True, default=False,
               help="Prueba cada parche en un contenedor sin red y vuelve a escanear (Fase 2b). No aplica nada. "
                    "Requiere --propose-patches, --sandbox-image y --test-cmd.")
@@ -175,6 +178,11 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
 
     if propose_patches and not code_dir:
         raise click.UsageError("--propose-patches requiere --code-dir")
+    if propose_patches:
+        patch_dir = patch_dir or str(_state_base() / "patches" / _project_id(code_dir))
+        if Path(patch_dir).resolve().is_relative_to(Path(code_dir).resolve()):
+            # Un parche puede llevar el secreto que elimina; dentro del repo acabaría en git.
+            raise click.UsageError("--patch-dir debe estar fuera del proyecto analizado")
     sandbox = None
     if validate_patches:
         for option, value in (("--propose-patches", propose_patches), ("--sandbox-image", sandbox_image),
@@ -282,7 +290,8 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
                 )
                 bar.update(max(0, bar.length - bar.pos), current_item="Completado")
 
-    report = ReportGenerator().from_agent_output(agent_text=analysis_text, scope=scope, exceptions=accepted)
+    report = ReportGenerator().from_agent_output(agent_text=analysis_text, scope=scope,
+                                                 exceptions=read_exceptions(exceptions_file))
 
     context_notes_path = write_context_notes(code_dir, agent.context_notes)
     if context_notes_path:
@@ -296,13 +305,13 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
         click.echo("\n" + format_report_text(report))
         proposer = PatchProposer(
             patch_adapter, registry, on_progress=lambda step: click.echo(f"  {step}"),
-            on_patch=lambda finding: write_patch_files([finding], patch_dir or "./patches"),
+            on_patch=lambda finding: write_patch_files([finding], patch_dir),
         )
         proposer.propose_all(report.findings, code_dir, context_notes=context_notes_text)
         token_usage = (token_usage + proposer.usage) if token_usage else proposer.usage
         if sandbox:
             PatchVerifier(code_dir, sandbox, on_progress=lambda step: click.echo(f"  {step}")).verify_all(report.findings)
-        patch_paths = write_patch_files(report.findings, patch_dir or "./patches")
+        patch_paths = write_patch_files(report.findings, patch_dir)
 
     report_text = format_report_text(report, patch_paths=patch_paths)
     click.echo("\n" + report_text)
@@ -325,6 +334,17 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
 
 # --- Revisión por fragmentos: línea base completa y después solo cambios ---
 
+def _state_base() -> Path:
+    if config.CYBERSEC_ARTIFACTS_DIR != "./artifacts":
+        return Path(config.CYBERSEC_ARTIFACTS_DIR)
+    return Path.home() / ".local/state/batial"
+
+
+def _project_id(code_dir: str) -> str:
+    root = Path(code_dir).resolve()
+    return f"{root.name}-{hashlib.sha256(str(root).encode()).hexdigest()[:8]}"
+
+
 def _review_state_path(code_dir: str, state_dir: str | None) -> Path:
     if state_dir:
         base = Path(state_dir)
@@ -332,8 +352,7 @@ def _review_state_path(code_dir: str, state_dir: str | None) -> Path:
         base = Path(config.CYBERSEC_ARTIFACTS_DIR) / "reviews"
     else:
         base = Path.home() / ".local/state/batial"
-    root = Path(code_dir).resolve()
-    return base / f"{root.name}-{hashlib.sha256(str(root).encode()).hexdigest()[:8]}.json"
+    return base / f"{_project_id(code_dir)}.json"
 
 
 @contextmanager

@@ -193,7 +193,7 @@ def test_scan_calls_patch_proposer_when_flag_given(
     mock_patch_proposer_cls.assert_called_once()
     mock_proposer.propose_all.assert_called_once()
     args, kwargs = mock_write_patches.call_args
-    assert args[1] == "./patches"
+    assert not args[1].startswith(str(tmp_path)) and "patches" in args[1]
 
 
 @patch("cybersec.cli.check_preconditions", return_value=[])
@@ -231,7 +231,7 @@ def test_scan_uses_custom_patch_dir(
 
     from cybersec.cli import cli
     runner = CliRunner()
-    custom_dir = str(tmp_path / "mis-parches")
+    custom_dir = str(tmp_path.parent / f"{tmp_path.name}-parches")
     result = runner.invoke(cli, ["scan", "--code-dir", str(tmp_path), "--propose-patches", "--patch-dir", custom_dir])
 
     assert result.exit_code == 0, result.output

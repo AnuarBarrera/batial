@@ -37,7 +37,7 @@ def _to_anthropic_tool(spec: dict) -> dict:
 
 
 class AnthropicVertexAdapter(LLMAdapter):
-    def __init__(self, model: str = "claude-sonnet-4-5", project: str = "agente-cosmic",
+    def __init__(self, model: str = "claude-sonnet-4-5", project: str = "",
                  region: str = "us-east5", temperature: float = None):
         self._model = model
         self._project = project

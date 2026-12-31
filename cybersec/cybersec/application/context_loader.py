@@ -42,10 +42,14 @@ def load_project_context(code_directory: str | None) -> str:
     )
 
 
-def load_exceptions(exceptions_file: str | None) -> str:
+def read_exceptions(exceptions_file: str | None) -> str:
     """Solo el archivo que indica quien ejecuta: un repo no puede aceptar sus propios hallazgos."""
     path = Path(exceptions_file) if exceptions_file else None
-    content = path.read_text(errors="replace").strip() if path and path.exists() else ""
+    return path.read_text(errors="replace").strip() if path and path.exists() else ""
+
+
+def load_exceptions(exceptions_file: str | None) -> str:
+    content = read_exceptions(exceptions_file)
     if not content:
         return ""
     return (

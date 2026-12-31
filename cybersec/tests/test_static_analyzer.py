@@ -1,6 +1,8 @@
 # cybersec/tests/test_static_analyzer.py
 import json
 import subprocess
+
+import pytest
 from unittest.mock import patch, MagicMock
 from cybersec.infrastructure.tools.static_analyzer import StaticAnalyzerTool, _tracked_files
 
@@ -14,6 +16,11 @@ BANDIT_JSON_WITH_ISSUES = json.dumps({"results": [
 ]})
 
 BANDIT_JSON_NO_ISSUES = json.dumps({"results": []})
+
+
+@pytest.fixture(autouse=True)
+def _python_file(tmp_path):
+    (tmp_path / "x.py").write_text("x = 1\n")
 
 
 def test_name():
@@ -64,7 +71,7 @@ def test_annotates_untracked_files_in_git_repo(mock_run, tmp_path):
     (tmp_path / "scratch.py").write_text("y = 2")
 
     def fake_run(cmd, **kwargs):
-        if cmd[0] == "bandit":
+        if "bandit" in cmd:
             results = [
                 {"filename": str(tmp_path / "tracked.py"), "issue_severity": "LOW", "test_id": "B311",
                  "test_name": "blacklist", "issue_text": "y", "line_number": 1},

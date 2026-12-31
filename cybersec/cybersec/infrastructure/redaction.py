@@ -37,7 +37,12 @@ def _has_closing_quote(text: str, quote: str) -> bool:
 def _redact_env_values(content: str) -> str:
     lines = []
     open_quote: str | None = None
+    continued = False
     for line in content.splitlines():
+        if continued:  # la línea anterior terminó en "\\": esto sigue siendo su valor
+            continued = line.rstrip().endswith("\\")
+            lines.append(MARK if line.strip() else line)
+            continue
         if open_quote is not None:
             if _has_closing_quote(line, open_quote):
                 open_quote = None
@@ -58,6 +63,7 @@ def _redact_env_values(content: str) -> str:
                 quote = raw_value[0]
                 if not _has_closing_quote(raw_value[1:], quote):
                     open_quote = quote
+            continued = open_quote is None and raw_value.endswith("\\")
             unquoted = raw_value.strip('"').strip("'").lower()
             if open_quote is None and (unquoted in _ENV_SAFE_VALUES or _PLACEHOLDER.fullmatch(unquoted)):
                 lines.append(line)
@@ -77,6 +83,16 @@ _PLACEHOLDER = re.compile(
 _NAME = (r"(?<![\w.-])(?=[\w.-]*?(?:passw(?:or)?d|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|credential|"
          r"contrase(?:ñ|n)a|clave))[\w.-]+")
 _QUOTED = re.compile(rf"""(?i){_NAME}["']?\s*(?:[:=]|:[ \t]*[\w(&][\w.\[\]|,?&<>() \t]{{0,80}}=)\s*[rbuf]?(["'])(?P<v>(?:\\.|(?!\1)[^\n\\]){{6,}})\1""")
+_SEP = r"""["']?\s*(?:[:=]|:[ \t]*[\w(&][\w.\[\]|,?&<>() \t]{0,80}=)\s*[rbuf]?"""
+_TRIPLE = re.compile(rf"""(?is){_NAME}{_SEP}(\"{{3}}|'{{3}})(?P<v>.{{1,2000}}?)\1""")
+_VALUE = r"""(["'])(?P<v>(?:\\.|(?!\1)[^\n\\]){%s})\1"""
+# os.getenv("X", "valor"), dict.get("x", "valor")...
+_DEFAULT = r"""(?i)\b(?:getenv|get|pop|setdefault)\(\s{0,200}["']%s["']\s{0,200},\s{0,200}(?:default\s{0,9}=\s{0,9})?[rbuf]?"""
+_FALLBACK = re.compile(_DEFAULT % _NAME + _VALUE % "6,")
+# Una contraseña corta también lo es, pero solo si el nombre termina diciendo que es una contraseña.
+_PASSWORD = r"(?<![\w.-])[\w.-]{0,80}(?:password|passwd|pwd|contrase(?:ñ|n)a)(?![\w.-])"
+_SHORT = re.compile(rf"(?i){_PASSWORD}{_SEP}" + _VALUE % "3,5")
+_SHORT_FALLBACK = re.compile(_DEFAULT % _PASSWORD + _VALUE % "3,5")
 _PLAIN = re.compile(rf"""(?im)^[ \t]*(?:-[ \t]*|export[ \t]+)?["']?{_NAME}["']?[ \t]*[:=][ \t]*"""
                     r"""(?P<v>\$\([^()\n]*\)|[^\s"'#,{\[]\S{5,})""")
 _DOCKER = re.compile(rf"""(?i)(?<=[ \t]){_NAME}=(?P<v>[^\s"'#,{{\[]\S{{5,}})""")
@@ -113,7 +129,7 @@ def _is_reference(path: str, value: str) -> bool:
 
 def _matches(path: str, text: str) -> list[tuple[int, int]]:
     """Tramos con secretos, en orden y sin solaparse."""
-    patterns = [_QUOTED, _KNOWN, _URL, _PEM]
+    patterns = [_QUOTED, _TRIPLE, _FALLBACK, _SHORT, _SHORT_FALLBACK, _KNOWN, _URL, _PEM]
     if _is_dockerfile(path):
         patterns += [_PLAIN, _DOCKER, _DOCKER_SPACED]
     elif Path(path).suffix.lower() in _PLAIN_SUFFIXES or Path(path).name.lower().startswith(".env"):

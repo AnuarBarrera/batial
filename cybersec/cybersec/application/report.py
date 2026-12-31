@@ -192,12 +192,38 @@ def _normalized(text) -> str:
     return " ".join(re.findall(r"\w+", str(text or "").lower()))
 
 
+_COMMON_WORDS = {"acept", "archi", "codig", "códig", "segur", "vulne", "hallaz", "halla", "sever", "criti", "críti",
+                 "mediu", "high", "posib", "para", "como", "sobre", "desde", "esta", "este", "solo", "datos", "valor"}
+
+
+def _topics(text: str) -> set[str]:
+    """Palabras que dicen de qué trata un texto, sin distinguir singular y plural."""
+    return {w[:5] for w in _normalized(text).split() if len(w) >= 4 or w.isdigit() and len(w) >= 2} - _COMMON_WORDS
+
+
+def _entries(exceptions: str) -> list[str]:
+    """Cada excepción por separado (viñeta, fila o párrafo), junto con su título."""
+    entries, heading, fresh = [], "", True
+    for line in exceptions.splitlines():
+        if line.lstrip().startswith("#"):
+            heading, fresh = line, True
+        elif not line.strip():
+            fresh = True
+        elif fresh or re.match(r"\s*(?:[-*+|]\s|\d+[.)]\s)", line):
+            entries.append(f"{heading}\n{line}")
+            fresh = False
+        else:
+            entries[-1] += f"\n{line}"
+    return entries
+
+
 def _verify_accepted(findings: list[Finding], exceptions: str) -> None:
-    """Solo vale "accepted" si su razón está en el archivo de excepciones; el modelo no decide."""
-    known = _normalized(exceptions)
+    """"accepted" solo vale si una misma excepción contiene su razón y trata de lo mismo; el modelo no decide."""
+    entries = [(_normalized(e), _topics(e)) for e in _entries(exceptions)]
     for f in findings:
         reason = _normalized(f.accepted_reason)
-        if f.status == "accepted" and len(reason) >= 10 and reason in known:
+        if f.status == "accepted" and len(reason) >= 10 and any(
+                reason in text and topics & _topics(f"{f.title} {f.file_path}") for text, topics in entries):
             continue
         if f.status == "accepted":
             logger.warning("%s sigue activo: su aceptación no coincide con el archivo de excepciones", f.id)

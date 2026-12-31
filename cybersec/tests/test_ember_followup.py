@@ -36,6 +36,7 @@ def test_dockerfile_name_cannot_smuggle_another_file(tmp_path):
 
 
 def _bandit(tmp_path, results):
+    (tmp_path / "x.py").write_text("x = 1\n")
     reply = MagicMock(returncode=1, stdout=json.dumps({"results": results}), stderr="")
     with patch("cybersec.infrastructure.tools.static_analyzer.subprocess.run", return_value=reply):
         return StaticAnalyzerTool().execute(directory=str(tmp_path)).content
