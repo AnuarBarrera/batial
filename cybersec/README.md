@@ -146,3 +146,5 @@ proyecto: lo decides tú.** Se ejecuta en el host, no desde el contenedor de Bat
 - Re-escaneo automático: Python (bandit) y `requirements*.txt` (OSV). El resto figura como «no se pudo comprobar».
 - Un cambio de versión en `requirements*.txt` se prueba con las dependencias que ya trae la imagen, no con las nuevas.
 - Si las pruebas ya fallaban sin el parche, el informe lo dice y no lo da por verificado.
+- Para aplicar un parche, hazlo desde la raíz del repositorio. Si `--code-dir` era una subcarpeta, indícala:
+  `git apply --directory=subcarpeta archivo.patch`.

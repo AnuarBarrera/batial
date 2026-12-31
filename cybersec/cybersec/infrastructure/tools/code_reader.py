@@ -5,6 +5,7 @@ from cybersec.infrastructure.redaction import _is_env_file, redact_for_scan
 
 MAX_LINES = 1000
 MAX_FILES = 500
+MAX_BYTES = 1_048_576
 ALLOWED_EXTENSIONS = {".py", ".js", ".ts", ".go", ".rb", ".php", ".java", ".sh",
                       ".yaml", ".yml", ".env", ".conf", ".cfg", ".ini", ".toml", ".md", ".txt"}
 EXCLUDED_DIRS = {".git", "node_modules", "__pycache__", "venv", ".venv", "dist", "build", ".pytest_cache",
@@ -36,11 +37,19 @@ class CodeReaderTool(BaseTool):
             return self._error(f"Archivo no existe: {file_path}")
         # Un enlace vale lo que vale su destino: notas.txt puede apuntar a .env.
         real = path.resolve()
+        if not real.is_file():
+            return self._error(f"No es un archivo regular: {file_path}")
         if not (_is_allowed(path) and _is_allowed(real)):
             return self._error(f"Extensión no permitida: {real.suffix}")
         try:
+            if real.stat().st_size > MAX_BYTES:
+                return self._error(f"Archivo demasiado grande (máximo {MAX_BYTES} bytes): {file_path}")
+            with real.open("rb") as f:
+                raw = f.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                return self._error(f"Archivo demasiado grande (máximo {MAX_BYTES} bytes): {file_path}")
             # Se oculta antes de truncar: un corte a mitad de una llave la dejaría irreconocible.
-            lines = redact_for_scan(path, real.read_text(errors="replace")).splitlines()
+            lines = redact_for_scan(path, raw.decode("utf-8", errors="replace")).splitlines()
         except OSError as e:
             return self._error(f"Error leyendo {file_path}: {e}")
 

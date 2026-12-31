@@ -15,7 +15,8 @@ from cybersec.domain.entities import Finding, ScanScope, SecurityReport
 from cybersec.domain.llm_adapter import Message
 from cybersec.domain.tools import ToolResult
 from cybersec.infrastructure.bandit_scan import scan_python
-from cybersec.infrastructure.redaction import redact_log_line
+from cybersec.infrastructure.redaction import redact, redact_log_line
+from cybersec.infrastructure.tools import config_checker
 from cybersec.infrastructure.tools.code_reader import CodeReaderTool
 from cybersec.infrastructure.tools.log_analyzer import LogAnalyzerTool
 from cybersec.infrastructure.tools.registry import get_registry
@@ -218,3 +219,39 @@ def test_patch_files_are_private_and_do_not_follow_links(repo, tmp_path):
     path.symlink_to(victim)
     write_patch_files([finding], str(tmp_path / "out"))
     assert victim.read_text() == "intacto" and not path.is_symlink()
+
+
+# --- Parches de Neon validados el 2026-12-31 (F002, F005 y F011) ---
+
+@pytest.mark.parametrize("text", [
+    f"export DB_URLX={SECRET}\n",
+    f"  OTRA={SECRET}\n",
+    f'LLAVE="uno\n{SECRET}\nfin"\nDEBUG=true\n',
+])
+def test_env_values_are_hidden_with_export_indentation_or_several_lines(text):
+    out = redact(".env", text)
+    assert SECRET not in out
+    assert out.count("\n") >= text.rstrip("\n").count("\n")
+    assert "DEBUG=true" in out or "DEBUG" not in text
+
+
+def test_compound_annotation_does_not_hide_the_secret_from_the_filter():
+    assert SECRET not in redact("a.py", f"password: str | None = '{SECRET}'")
+
+
+@pytest.mark.parametrize("mode,warns", [(0o640, False), (0o600, False), (0o604, True), (0o444, True), (0o666, True)])
+def test_permissions_beyond_the_expected_bits_are_reported(tmp_path, monkeypatch, mode, warns):
+    path = tmp_path / "shadow"
+    path.write_text("x")
+    path.chmod(mode)
+    monkeypatch.setattr(config_checker, "SENSITIVE_FILES", [(str(path), 0o640, "aviso")])
+    assert ("aviso" in config_checker._check_permissions()[0]) is warns
+
+
+def test_reader_rejects_pipes_and_huge_files(tmp_path):
+    os.mkfifo(tmp_path / "t.py")
+    result = CodeReaderTool().execute(file_path=str(tmp_path / "t.py"), code_directory=str(tmp_path))
+    assert not result.success and "regular" in result.content
+    (tmp_path / "g.py").write_text("x" * 2_000_000)
+    result = CodeReaderTool().execute(file_path=str(tmp_path / "g.py"), code_directory=str(tmp_path))
+    assert not result.success and "demasiado grande" in result.content

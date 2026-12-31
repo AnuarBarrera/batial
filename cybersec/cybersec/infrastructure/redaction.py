@@ -15,22 +15,54 @@ def _is_env_file(path: Path) -> bool:
     return name.startswith(".env") or path.suffix.lower() == ".env"
 
 
+_ENV_LINE = re.compile(r'^([ \t]*(?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$')
+
+
+def _has_closing_quote(text: str, quote: str) -> bool:
+    if len(quote) > 1:
+        return quote in text
+    escaped = False
+    for ch in text:
+        if quote == '"' and escaped:
+            escaped = False
+            continue
+        if quote == '"' and ch == "\\":
+            escaped = True
+            continue
+        if ch == quote:
+            return True
+    return False
+
+
 def _redact_env_values(content: str) -> str:
     lines = []
+    open_quote: str | None = None
     for line in content.splitlines():
+        if open_quote is not None:
+            if _has_closing_quote(line, open_quote):
+                open_quote = None
+            lines.append(MARK if line.strip() else line)
+            continue
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             lines.append(line)
             continue
-        m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$', line)
+        m = _ENV_LINE.match(line)
         if m:
-            key = m.group(1)
-            raw_value = m.group(2).strip()
+            prefix, key, raw_value = m.group(1), m.group(2), m.group(3).strip()
+            if raw_value.startswith(('"""', "'''")):
+                quote = raw_value[:3]
+                if not _has_closing_quote(raw_value[3:], quote):
+                    open_quote = quote
+            elif raw_value.startswith(('"', "'")):
+                quote = raw_value[0]
+                if not _has_closing_quote(raw_value[1:], quote):
+                    open_quote = quote
             unquoted = raw_value.strip('"').strip("'").lower()
-            if unquoted in _ENV_SAFE_VALUES:
+            if open_quote is None and unquoted in _ENV_SAFE_VALUES:
                 lines.append(line)
             else:
-                lines.append(f"{key}=[REDACTED]")
+                lines.append(f"{prefix}{key}={MARK}")
         else:
             lines.append(line)
     return "\n".join(lines)
@@ -40,7 +72,7 @@ MARK = "[REDACTED]"
 # El nombre se busca una sola vez por palabra: reintentar en cada letra congelaría líneas hostiles.
 _NAME = (r"(?<![\w.-])(?=[\w.-]*?(?:passw(?:or)?d|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|credential|"
          r"contrase(?:ñ|n)a|clave))[\w.-]+")
-_QUOTED = re.compile(rf"""(?i){_NAME}["']?\s*(?::\s*\w+\s*)?[:=]\s*[rbuf]?(["'])(?P<v>(?:\\.|(?!\1)[^\n\\]){{6,}})\1""")
+_QUOTED = re.compile(rf"""(?i){_NAME}["']?\s*(?:[:=]|:[ \t]*[\w(&][\w.\[\]|,?&<>() \t]{{0,80}}=)\s*[rbuf]?(["'])(?P<v>(?:\\.|(?!\1)[^\n\\]){{6,}})\1""")
 _PLAIN = re.compile(rf"""(?im)^[ \t]*(?:-[ \t]*|export[ \t]+)?["']?{_NAME}["']?[ \t]*[:=][ \t]*"""
                     r"""(?P<v>\$\([^()\n]*\)|[^\s"'#,{\[]\S{5,})""")
 _DOCKER = re.compile(rf"""(?i)(?<=[ \t]){_NAME}=(?P<v>[^\s"'#,{{\[]\S{{5,}})""")
