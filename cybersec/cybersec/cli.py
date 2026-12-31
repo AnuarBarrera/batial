@@ -277,9 +277,14 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
     if propose_patches:
         patch_adapter = audit_llm or llm
         context_notes_text = format_context_notes(agent.context_notes)
-        PatchProposer(patch_adapter, registry).propose_all(
-            report.findings, code_dir, context_notes=context_notes_text,
+        # El análisis ya está pagado: se muestra antes de empezar con los parches.
+        click.echo("\n" + format_report_text(report))
+        proposer = PatchProposer(
+            patch_adapter, registry, on_progress=lambda step: click.echo(f"  {step}"),
+            on_patch=lambda finding: write_patch_files([finding], patch_dir or "./patches"),
         )
+        proposer.propose_all(report.findings, code_dir, context_notes=context_notes_text)
+        token_usage = (token_usage + proposer.usage) if token_usage else proposer.usage
         if sandbox:
             PatchVerifier(code_dir, sandbox, on_progress=lambda step: click.echo(f"  {step}")).verify_all(report.findings)
         patch_paths = write_patch_files(report.findings, patch_dir or "./patches")

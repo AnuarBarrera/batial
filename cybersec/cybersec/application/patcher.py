@@ -3,9 +3,10 @@ import logging
 import os
 import re
 import secrets
+from collections.abc import Callable
 from pathlib import Path
 from cybersec.domain.entities import Finding
-from cybersec.domain.llm_adapter import LLMAdapter, Message
+from cybersec.domain.llm_adapter import LLMAdapter, Message, TokenUsage
 from cybersec.infrastructure.redaction import MARK, redact_for_scan
 
 logger = logging.getLogger(__name__)
@@ -158,16 +159,22 @@ def _parse_json_block(text: str) -> dict | None:
 
 
 class PatchProposer:
-    def __init__(self, adapter: LLMAdapter, tool_registry: dict):
+    def __init__(self, adapter: LLMAdapter, tool_registry: dict,
+                 on_progress: Callable[[str], None] = lambda message: None,
+                 on_patch: Callable[[Finding], None] = lambda finding: None):
         self._adapter = adapter
         self._registry = tool_registry
+        self._notify, self._on_patch = on_progress, on_patch
+        self.usage = TokenUsage()
 
     def propose_all(self, findings: list[Finding], code_directory: str,
                      context_notes: str = "") -> None:
-        for finding in findings:
-            if finding.status == "accepted" or not finding.file_path:
-                continue
+        eligible = [f for f in findings if f.status != "accepted" and f.file_path]
+        for n, finding in enumerate(eligible, 1):
+            self._notify(f"Generando parche {n}/{len(eligible)} ({finding.id})...")
             self._propose_one(finding, code_directory, context_notes)
+            if finding.patch_status == "proposed":
+                self._on_patch(finding)  # al momento: un corte posterior no debe perderlo
 
     def _propose_one(self, finding: Finding, code_directory: str,
                       context_notes: str = "") -> None:
@@ -201,6 +208,8 @@ class PatchProposer:
                 file_path=relative, file_content=result.content,
             )
             response = self._adapter.chat([Message(role="user", content=prompt)])
+            if response.token_usage:
+                self.usage = self.usage + response.token_usage
             data = _parse_json_block(response.content or "")
             diff = (data or {}).get("diff", "").strip()
             if not diff:

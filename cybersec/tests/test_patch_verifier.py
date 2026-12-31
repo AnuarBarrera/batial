@@ -1,9 +1,11 @@
 """Fase 2b: validar los parches propuestos en un contenedor, sin tocar el proyecto."""
+import json
 import os
 import shlex
 import subprocess
 import time
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 from click.testing import CliRunner
@@ -14,11 +16,13 @@ from cybersec.application.patch_validation import (
     StepResult,
 )
 from cybersec.application.patch_verifier import PatchVerifier, stage_project
-from cybersec.application.patcher import write_patch_files
+from cybersec.application.patcher import PatchProposer, write_patch_files
 from cybersec.application.report import format_report_text
 from cybersec.cli import cli
 from cybersec.domain.entities import Finding, ScanScope, SecurityReport
+from cybersec.domain.llm_adapter import Message, TokenUsage
 from cybersec.infrastructure.container import ContainerRunner, SandboxUnavailable
+from cybersec.infrastructure.tools.registry import get_registry
 
 CODE = "import subprocess\n\n\ndef run(cmd):\n    return subprocess.call(cmd, shell=True)\n"
 FIX = ("--- a/app.py\n+++ b/app.py\n@@ -2,4 +2,4 @@\n \n \n def run(cmd):\n"
@@ -252,3 +256,41 @@ def test_real_container_bounds_the_output(tmp_path):
 def test_real_container_missing_command_is_an_error_not_a_failure(tmp_path):
     with pytest.raises(RuntimeError):
         ContainerRunner(IMAGE, "no-existe-esto")(tmp_path)
+
+
+# --- Un corte a mitad no debe perder lo ya pagado ---
+
+class PatchLLM:
+    def __init__(self, fail_on=99):
+        self.calls, self.fail_on = 0, fail_on
+
+    def chat(self, messages, tools=None):
+        self.calls += 1
+        if self.calls == self.fail_on:
+            raise KeyboardInterrupt
+        return Message(role="assistant", content="```json\n" + json.dumps({"diff": FIX, "explanation": "x"}) + "\n```",
+                       token_usage=TokenUsage(100, 10, 5))
+
+
+def test_each_patch_is_reported_as_soon_as_it_exists_and_usage_is_counted(repo):
+    findings = [_finding(diff=""), _finding(diff="")]
+    seen, steps = [], []
+    proposer = PatchProposer(PatchLLM(), get_registry(), on_progress=steps.append, on_patch=lambda f: seen.append(f.patch_status))
+    proposer.propose_all(findings, str(repo))
+    assert seen == ["proposed", "proposed"] and len(steps) == 2 and "1/2" in steps[0]
+    assert proposer.usage.total == 230
+
+
+def test_interrupted_run_keeps_finished_patches_and_the_analysis(repo, tmp_path):
+    item = {"title": "Shell", "severity": "High", "evidence": "B602", "recommendation": "r", "file_path": "app.py"}
+    answer = "HALLAZGOS_JSON:\n```json\n" + json.dumps([item, item]) + "\n```\nPRÓXIMOS PASOS:\n1. x"
+    analyst, out = MagicMock(), tmp_path / "out"
+    analyst.chat.return_value = Message(role="assistant", content=answer)
+    patcher = PatchLLM(fail_on=2)
+    with patch("cybersec.cli._build_adapter", return_value=analyst), \
+            patch("cybersec.cli.PatchProposer", side_effect=lambda _llm, *a, **k: PatchProposer(patcher, *a, **k)):
+        result = CliRunner().invoke(cli, ["scan", "--adapter", "vertex", "--code-dir", str(repo), "--type", "config",
+                                          "--propose-patches", "--patch-dir", str(out)])
+    assert result.exit_code != 0
+    assert [p.name for p in out.glob("*.patch")] == ["F001-shell.patch"]
+    assert "Shell" in result.output and "HALLAZGOS" in result.output

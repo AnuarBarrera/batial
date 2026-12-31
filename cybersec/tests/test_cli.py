@@ -1,6 +1,8 @@
 # cybersec/tests/test_cli.py
 from unittest.mock import patch, MagicMock
 
+from cybersec.domain.llm_adapter import TokenUsage as Usage
+
 
 @patch("cybersec.cli.config")
 @patch("cybersec.infrastructure.adapters.gemini.GeminiAdapter")
@@ -180,7 +182,7 @@ def test_scan_calls_patch_proposer_when_flag_given(
         TokenUsage(),
     )
     mock_agent_cls.return_value = mock_agent
-    mock_proposer = MagicMock()
+    mock_proposer = MagicMock(usage=Usage())
     mock_patch_proposer_cls.return_value = mock_proposer
 
     from cybersec.cli import cli
@@ -225,7 +227,7 @@ def test_scan_uses_custom_patch_dir(
         TokenUsage(),
     )
     mock_agent_cls.return_value = mock_agent
-    mock_patch_proposer_cls.return_value = MagicMock()
+    mock_patch_proposer_cls.return_value = MagicMock(usage=Usage())
 
     from cybersec.cli import cli
     runner = CliRunner()
@@ -308,7 +310,7 @@ def test_scan_passes_context_notes_to_patch_proposer(
     )
     mock_agent.context_notes = ["Corre en un único contenedor Docker."]
     mock_agent_cls.return_value = mock_agent
-    mock_proposer = MagicMock()
+    mock_proposer = MagicMock(usage=Usage())
     mock_patch_proposer_cls.return_value = mock_proposer
 
     from cybersec.cli import cli
