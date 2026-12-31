@@ -125,6 +125,7 @@ class OpenAICompatAdapter(LLMAdapter):
         started = time.perf_counter()
         oai_messages = [{"role": "system", "content": _SYSTEM}]
         pending_ids: list[str] = []
+        call_count = 0  # el id no puede repetirse entre rondas: hay proveedores que lo rechazan
 
         for m in messages:
             if m.role == "user":
@@ -134,8 +135,9 @@ class OpenAICompatAdapter(LLMAdapter):
                 if m.tool_calls:
                     pending_ids = []
                     tool_calls_payload = []
-                    for index, tc in enumerate(m.tool_calls):
-                        call_id = tc.get("id") or f"call_{index}"
+                    for tc in m.tool_calls:
+                        call_id = tc.get("id") or f"call_{call_count}"
+                        call_count += 1
                         pending_ids.append(call_id)
                         tool_calls_payload.append({
                             "id": call_id,
