@@ -23,6 +23,7 @@ from cybersec.application.review import MANUAL_SOURCES, SEVERITIES, ReviewEngine
 from cybersec.infrastructure.local_ranker import LocalRanker
 from cybersec.application.patcher import PatchProposer, write_patch_files
 from cybersec.application.patch_verifier import PatchVerifier
+from cybersec.infrastructure.adapters.rate_limit import RateLimitedAdapter, RateLimiter
 from cybersec.infrastructure.container import ContainerRunner, SandboxUnavailable
 
 
@@ -131,6 +132,10 @@ def cli():
                    "El trace puede incluir argumentos y fragmentos de respuestas.")
 @click.option("--max-iterations", default=None, type=int,
               help="Límite de iteraciones del agente (default: 15). Sube para análisis más exhaustivos.")
+@click.option("--max-rpm", default=None, type=click.IntRange(min=1),
+              help="Peticiones por minuto que permite tu plan; si hace falta, espera entre llamadas.")
+@click.option("--max-tpm", default=None, type=click.IntRange(min=1),
+              help="Tokens de entrada por minuto que permite tu plan. Ej. plan gratuito: 250000.")
 @click.option("--lfm3-worker", is_flag=True, default=False,
               help="Activa el router LFM3 (modo Compose). Requiere el servicio lfm3 saludable.")
 @click.option("--verbose", is_flag=True, default=False,
@@ -154,7 +159,7 @@ def cli():
               help="Segundos máximos por cada ejecución de las pruebas.")
 def scan(host, logs, code_dir, types, email, adapter, model, audit_model, location,
          trace_dir, max_iterations, verbose, lfm3_worker, exceptions_file, propose_patches, patch_dir,
-         validate_patches, sandbox_image, test_cmd, test_timeout):
+         validate_patches, sandbox_image, test_cmd, test_timeout, max_rpm, max_tpm):
     """Ejecuta un análisis de seguridad en el sistema."""
     warnings = check_preconditions()
     for warning in warnings:
@@ -208,6 +213,10 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
         audit_llm = _build_adapter("anthropic-vertex", model=audit_model or config.ANTHROPIC_VERTEX_AUDIT_MODEL, temperature=0.0, location=location)
     else:
         audit_llm = None
+    if max_rpm or max_tpm:
+        limiter = RateLimiter(max_rpm, max_tpm, on_wait=lambda message: click.echo(f"\n  {message}"))
+        llm = RateLimitedAdapter(llm, limiter)
+        audit_llm = RateLimitedAdapter(audit_llm, limiter) if audit_llm else None
     registry = get_registry()
 
     trace_cm = nullcontext()

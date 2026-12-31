@@ -280,6 +280,8 @@ class SecurityAgent:
             stage=stage,
             iteration=iteration,
             adapter=metadata.get("adapter"),
+            input_tokens=response.token_usage.input_tokens if response.token_usage else None,
+            output_tokens=response.token_usage.output_tokens if response.token_usage else None,
             provider_metadata=metadata,
         )
         return response
