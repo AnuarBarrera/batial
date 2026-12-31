@@ -70,3 +70,25 @@ def test_hostile_lines_do_not_freeze_the_review(path, text):
     start = time.perf_counter()
     redact(path, text)
     assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize("value", [
+    "yourapikey", "your-api-key", "YOUR_API_KEY", "your-secret-key-here", "test-key-123", "fake_token", "xxxxxxxx",
+])
+def test_obvious_placeholders_stay_visible(value):
+    assert redact(".env.example", f"MAILGUN_API_KEY={value}") == f"MAILGUN_API_KEY={value}"
+    assert redact("config.py", f'API_KEY = "{value}"') == f'API_KEY = "{value}"'
+
+
+@pytest.mark.parametrize("value", [
+    "yourapikey9f3kq81z", "test-key-8f3a9c1b", "your-Tr0ub4dor", "test-password", "example2026!", "xxxxxxxxA1",
+    "sk-test-key-your-api-key-000", "yourapikey hunter2x",
+])
+def test_anything_that_could_be_real_stays_hidden(value):
+    for path, text in ((".env.example", f"MAILGUN_API_KEY={value}"), ("config.py", f'API_KEY = "{value}"')):
+        assert value not in redact(path, text)
+
+
+def test_placeholders_are_still_reported_by_find_secrets():
+    # Un "your-secret-key" olvidado en producción sigue siendo un problema.
+    assert find_secrets("settings.py", 'SECRET_KEY = "your-secret-key"') == [1]

@@ -59,7 +59,7 @@ def _redact_env_values(content: str) -> str:
                 if not _has_closing_quote(raw_value[1:], quote):
                     open_quote = quote
             unquoted = raw_value.strip('"').strip("'").lower()
-            if open_quote is None and unquoted in _ENV_SAFE_VALUES:
+            if open_quote is None and (unquoted in _ENV_SAFE_VALUES or _PLACEHOLDER.fullmatch(unquoted)):
                 lines.append(line)
             else:
                 lines.append(f"{prefix}{key}={MARK}")
@@ -69,6 +69,10 @@ def _redact_env_values(content: str) -> str:
 
 
 MARK = "[REDACTED]"
+# Lista cerrada: el valor COMPLETO debe ser un ejemplo inconfundible; ante la duda se oculta.
+_PLACEHOLDER = re.compile(
+    r"your(?:[-_]?(?:own|api|app|access|private|secret|auth|key|token|password|here))+"
+    r"|(?:test|fake|dummy|example|mock)[-_](?:api[-_]?)?(?:key|token)(?:[-_]\d{1,3})?|x{6,}", re.I)
 # El nombre se busca una sola vez por palabra: reintentar en cada letra congelaría líneas hostiles.
 _NAME = (r"(?<![\w.-])(?=[\w.-]*?(?:passw(?:or)?d|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|credential|"
          r"contrase(?:ñ|n)a|clave))[\w.-]+")
@@ -140,11 +144,13 @@ def find_secrets(path: str, text: str) -> list[int]:
 
 
 def redact(path: str, text: str) -> str:
-    """Oculta secretos conservando el número de líneas."""
+    """Oculta secretos conservando el número de líneas; los ejemplos inconfundibles quedan a la vista."""
     if _is_env_file(Path(path)):
         text = _redact_env_values(text)
     out, last = [], 0
     for start, end in _matches(path, text):
+        if _PLACEHOLDER.fullmatch(text, start, end):
+            continue
         out += [text[last:start], MARK, "\n" * text.count("\n", start, end)]
         last = end
     return "".join(out) + text[last:]

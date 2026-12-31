@@ -41,7 +41,10 @@ vale un cierre con ese mismo id.
 
 [REDACTED] sustituye un posible secreto escrito en el sistema analizado; el valor
 se oculta a propósito y no debes pedirlo. Si está en código o configuración,
-repórtalo como credencial hardcodeada, con su archivo y el nombre de la variable."""
+repórtalo como credencial hardcodeada, con su archivo y el nombre de la variable.
+Los valores de ejemplo inconfundibles (yourapikey, test-key-123) NO se ocultan: en
+plantillas (.env.example), documentación o pruebas no son un hallazgo; repórtalos
+solo si el código en ejecución los usa como valor por defecto."""
 
 MAX_CONTEXT_NOTES = 15
 MAX_NOTE_CHARS = 300
@@ -204,7 +207,8 @@ Antes de responder, verifica punto por punto contra la evidencia disponible:
    CRITERIOS DE SEVERIDAD: Critical si ese valor se asigna a un atributo,
    diccionario u objeto que luego se guarda o persiste (base de datos, archivo,
    token, sesión); High si es solo una credencial o clave hardcodeada que no se
-   persiste. Si el hallazgo falta, agrégalo.
+   persiste. Si el hallazgo falta, agrégalo. No cuentan los valores de ejemplo a
+   la vista (yourapikey, test-key-123) en plantillas, documentación o pruebas.
 3. Confirma que se hayan revisado los archivos obligatorios de seguridad
    (settings, config, auth, login, password, credential, docker-compose,
    Dockerfile, .env, middleware) que existan en el código analizado. Si el
