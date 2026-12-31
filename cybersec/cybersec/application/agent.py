@@ -27,6 +27,8 @@ _SCOPED_TOOLS = {"read_code_snippet", "list_code_files", "check_dependencies",
                  "lookup_manifest_advisories", "scan_code_security"}
 # El LLM les indica una ruta: sin --code-dir no hay alcance que respetar y no se ejecutan.
 _PATH_TOOLS = _SCOPED_TOOLS - {"check_dependencies"}
+# Miran el servidor, no el código: solo se ejecutan si se pidió ese análisis.
+_HOST_TOOLS = {"scan_ports": "network", "check_configs": "config"}
 
 _UNTRUSTED_RULE = """
 
@@ -595,6 +597,9 @@ class SecurityAgent:
             known = any(s["name"] == name for s in get_tool_schemas())
             return args, (f"Herramienta '{name}' no está permitida en esta corrida." if known
                           else f"Herramienta '{name}' no disponible.")
+        needed = _HOST_TOOLS.get(name)
+        if needed and scope.analysis_types and needed not in scope.analysis_types:
+            return args, f"'{name}' no forma parte del análisis pedido (requiere --type {needed})."
         if name in _PATH_TOOLS and not scope.code_directory:
             return args, f"'{name}' requiere --code-dir: sin él no hay código dentro del alcance."
         # Solo pasan los parámetros declarados; code_directory lo pone la corrida.

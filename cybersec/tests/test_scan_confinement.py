@@ -51,7 +51,7 @@ class RecordingTool:
 
 def _run(llm, code_dir=None, registry=None, router=None, **kwargs):
     agent = SecurityAgent(llm, registry if registry is not None else get_registry(), tool_router=router)
-    agent.run(ScanScope("localhost", code_directory=code_dir and str(code_dir), analysis_types=["logs"]), **kwargs)
+    agent.run(ScanScope("localhost", code_directory=code_dir and str(code_dir), analysis_types=["logs", "network", "config"]), **kwargs)
     return llm
 
 
@@ -219,7 +219,7 @@ def test_context_notes_do_not_overwrite_through_a_link(repo, outside):
 # --- Logs, hosts y excepciones: los decide quien ejecuta, no el modelo ni el repo ---
 
 def _run_scope(llm, registry, **scope):
-    SecurityAgent(llm, registry).run(ScanScope(analysis_types=["config"], **scope))
+    SecurityAgent(llm, registry).run(ScanScope(**{"analysis_types": ["config"], **scope}))
 
 
 def test_logs_are_always_the_ones_given_by_the_operator():
@@ -237,7 +237,7 @@ def test_without_logs_in_scope_none_is_read():
 
 def test_ports_are_scanned_only_on_the_requested_host():
     tool = RecordingTool()
-    _run_scope(ScriptedLLM("scan_ports", {"host": "victima.example"}), {"scan_ports": tool}, target_host="localhost")
+    _run_scope(ScriptedLLM("scan_ports", {"host": "victima.example"}), {"scan_ports": tool}, target_host="localhost", analysis_types=["network"])
     assert tool.calls == [{"host": "localhost"}]
 
 
@@ -253,3 +253,18 @@ def test_repo_cannot_accept_its_own_findings(repo):
         assert out.exit_code == 0, out.output
         assert ("todo aceptado por el equipo" in llm.seen[0][0].content) is trusted
         assert ("--exceptions-file" in out.output) is not trusted  # avisa de que lo ignoró
+
+
+@pytest.mark.parametrize("types,name,runs", [
+    (["code", "deps"], "scan_ports", False),
+    (["code", "deps"], "check_configs", False),
+    (["network"], "scan_ports", True),
+    (["config"], "check_configs", True),
+    ([], "check_configs", True),
+])
+def test_host_tools_run_only_if_that_analysis_was_requested(types, name, runs):
+    tool, llm = RecordingTool(), ScriptedLLM(name)
+    SecurityAgent(llm, {name: tool}).run(ScanScope("localhost", analysis_types=types))
+    assert bool(tool.calls) is runs
+    if not runs:
+        assert "--type" in llm.tool_output
