@@ -128,7 +128,7 @@ class _Run:
             tool_registry=self.tools,
             tracer=self.tracer,
             tool_router=LFM3DecisionWorker(
-                base_url="http://offline.invalid", model="stub-model", max_tokens=128,
+                base_url="https://offline.invalid", model="stub-model", max_tokens=128,
             ),
         )
         # Contexto sintético sin directorio: evita el prefetch obligatorio del agente.
@@ -148,7 +148,7 @@ class _Run:
         assert self.executed_before_routing == []
         assert self.executed == []
 
-        assert self.posts == ["http://offline.invalid/v1/chat/completions"]
+        assert self.posts == ["https://offline.invalid/v1/chat/completions"]
         assert self.supervisor.calls == 3  # análisis, cierre y auditoría: sin reintentos
 
         # El auditor simulado omite los gaps: si aparecen es porque el agente los conserva.

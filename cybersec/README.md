@@ -43,6 +43,17 @@ docker compose --profile lfm3 -f compose.yaml -f compose.vulkan.yaml up -d lfm3
 docker compose run --rm batial scan --code-dir /workspace/target --type code --type deps
 ```
 
+### Con OpenRouter (de pago, económico)
+
+En `.env`: `OPENAI_COMPAT_BASE_URL=https://openrouter.ai/api`, `OPENAI_COMPAT_API_KEY` y `OPENAI_COMPAT_MODEL=meta/muse-ember-1.1`.
+
+```bash
+python -m cybersec scan --adapter openai --type code --type deps --code-dir ruta/al/proyecto
+```
+
+El código analizado sale de tu servidor hacia OpenRouter y el proveedor del modelo. `--model` cambia el modelo solo
+en esa corrida. La dirección debe usar `https://`; `http://` solo se acepta en este equipo o en la red local.
+
 ### Con LFM3 worker (router acotado de herramientas)
 
 ```bash
@@ -57,7 +68,7 @@ docker compose --profile lfm3 -f compose.yaml -f compose.cpu.yaml run --rm batia
 - `--code-dir`: única carpeta que el modelo puede leer o analizar.
 - `--log`: únicos logs que se leen. Sin esta opción no se lee ninguno.
 - `--host`: único host que se escanea.
-- `--exceptions-file`: hallazgos aceptados. El `.cybersec-exceptions.md` de un repo se ignora, con aviso, salvo que lo indiques aquí.
+- `--exceptions-file`: hallazgos aceptados. El `.cybersec-exceptions.md` de un repo se ignora, con aviso, salvo que lo indiques aquí. Un hallazgo solo se da por aceptado si su razón aparece textualmente en ese archivo.
 
 ## Variables de entorno
 

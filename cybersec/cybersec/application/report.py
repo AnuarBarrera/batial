@@ -188,10 +188,27 @@ def format_report_text(report: SecurityReport, patch_paths: dict[str, str] | Non
     return "\n".join(lines)
 
 
+def _normalized(text) -> str:
+    return " ".join(re.findall(r"\w+", str(text or "").lower()))
+
+
+def _verify_accepted(findings: list[Finding], exceptions: str) -> None:
+    """Solo vale "accepted" si su razón está en el archivo de excepciones; el modelo no decide."""
+    known = _normalized(exceptions)
+    for f in findings:
+        reason = _normalized(f.accepted_reason)
+        if f.status == "accepted" and len(reason) >= 10 and reason in known:
+            continue
+        if f.status == "accepted":
+            logger.warning("%s sigue activo: su aceptación no coincide con el archivo de excepciones", f.id)
+        f.status, f.accepted_reason = "", ""
+
+
 class ReportGenerator:
-    def from_agent_output(self, agent_text: str, scope: ScanScope) -> SecurityReport:
+    def from_agent_output(self, agent_text: str, scope: ScanScope, exceptions: str = "") -> SecurityReport:
         main_text, next_steps = _extract_next_steps(agent_text)
         main_text, findings = _extract_findings(main_text)
+        _verify_accepted(findings, exceptions)
         return SecurityReport(
             findings=findings,
             scope=scope,

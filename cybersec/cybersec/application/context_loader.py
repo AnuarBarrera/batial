@@ -46,7 +46,7 @@ def load_exceptions(exceptions_file: str | None) -> str:
     return (
         "HALLAZGOS DE SEGURIDAD ACEPTADOS FORMALMENTE (revisados y aprobados):\n"
         "Si detectas alguno de estos hallazgos, inclúyelo en HALLAZGOS_JSON con "
-        '"status": "accepted" y "accepted_reason" con la razón indicada. '
+        '"status": "accepted" y "accepted_reason" con la razón copiada textualmente. '
         "No lo incluyas en PRÓXIMOS PASOS.\n\n"
         + content
     )

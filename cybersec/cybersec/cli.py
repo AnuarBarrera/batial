@@ -28,6 +28,8 @@ from cybersec.infrastructure.container import ContainerRunner, SandboxUnavailabl
 
 
 _COST_PER_1M = {
+    "meta/muse-ember-1.1":   {"input": 0.07,   "output": 0.35},
+    "openai/gpt-6-luna":     {"input": 0.10,   "output": 0.50},
     "gemini-4-neon":         {"input": 3.00,   "output": 15.00},
     "gemini-2.5-flash":      {"input": 0.075,  "output": 0.30},
     "gemini-2.5-pro":        {"input": 1.25,   "output": 10.00},
@@ -51,7 +53,7 @@ def _print_token_summary(usage, adapter: str, model: str | None) -> None:
     if not usage or usage.total == 0:
         return
     effective_model = model or {"vertex": config.GEMINI_VERTEX_MODEL, "gemini": config.GEMINI_MODEL,
-                                 "anthropic-vertex": "claude-sonnet-4-5"}.get(adapter, "")
+                                 "anthropic-vertex": "claude-sonnet-4-5", "openai": config.OPENAI_COMPAT_MODEL}.get(adapter, "")
     click.echo("\n" + "─" * 60)
     click.echo(f"Tokens utilizados: {usage.input_tokens:,} entrada / {usage.output_tokens:,} salida / "
                f"{usage.thinking_tokens:,} razonamiento (total: {usage.total:,})")
@@ -101,8 +103,12 @@ def _build_adapter(adapter_name: str, model: str = None, temperature: float = No
         from cybersec.infrastructure.adapters.openai_compat import OpenAICompatAdapter
         if not config.OPENAI_COMPAT_BASE_URL:
             raise click.UsageError("OPENAI_COMPAT_BASE_URL no configurada en .env")
-        return OpenAICompatAdapter(base_url=config.OPENAI_COMPAT_BASE_URL, model=config.OPENAI_COMPAT_MODEL,
-                                    api_key=config.OPENAI_COMPAT_API_KEY)
+        try:
+            return OpenAICompatAdapter(base_url=config.OPENAI_COMPAT_BASE_URL,
+                                       model=model or config.OPENAI_COMPAT_MODEL,
+                                       api_key=config.OPENAI_COMPAT_API_KEY)
+        except ValueError as exc:
+            raise click.UsageError(f"OPENAI_COMPAT_BASE_URL: {exc}") from exc
 
 
 @click.group()
@@ -212,7 +218,7 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
     elif adapter == "anthropic-vertex":
         audit_llm = _build_adapter("anthropic-vertex", model=audit_model or config.ANTHROPIC_VERTEX_AUDIT_MODEL, temperature=0.0, location=location)
     else:
-        audit_llm = None
+        audit_llm = _build_adapter("openai", model=audit_model) if audit_model else None
     if max_rpm or max_tpm:
         limiter = RateLimiter(max_rpm, max_tpm, on_wait=lambda message: click.echo(f"\n  {message}"))
         llm = RateLimitedAdapter(llm, limiter)
@@ -276,7 +282,7 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
                 )
                 bar.update(max(0, bar.length - bar.pos), current_item="Completado")
 
-    report = ReportGenerator().from_agent_output(agent_text=analysis_text, scope=scope)
+    report = ReportGenerator().from_agent_output(agent_text=analysis_text, scope=scope, exceptions=accepted)
 
     context_notes_path = write_context_notes(code_dir, agent.context_notes)
     if context_notes_path:

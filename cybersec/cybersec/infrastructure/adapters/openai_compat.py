@@ -1,7 +1,11 @@
 import hashlib
+import ipaddress
 import json
 import logging
+import re
 import time
+from urllib.parse import urlsplit
+
 import requests
 from cybersec.domain.llm_adapter import LLMAdapter, Message, TokenUsage
 
@@ -98,6 +102,22 @@ class OpenAICompatError(RuntimeError):
         self.diagnostics = diagnostics
 
 
+def _require_safe_url(url: str) -> None:
+    """Sin cifrar solo se habla con la propia máquina o red: viajan la clave y el código analizado."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.scheme == "https" and host:
+        return
+    try:
+        own = ipaddress.ip_address(host).is_private
+    except ValueError:
+        # Un nombre sin puntos es un servicio de Docker o un equipo de la red local.
+        own = host == "host.docker.internal" or bool(re.fullmatch(r"[a-z][a-z0-9_-]*", host))
+    if parts.scheme != "http" or not own:
+        raise ValueError("La dirección del modelo debe usar https:// "
+                         "(http:// solo se permite en este equipo o en la red local).")
+
+
 class OpenAICompatAdapter(LLMAdapter):
     def __init__(
         self,
@@ -108,6 +128,7 @@ class OpenAICompatAdapter(LLMAdapter):
         temperature: float | None = None,
         request_timeout: float = 120,
     ):
+        _require_safe_url(base_url)
         base_url = base_url.rstrip("/")
         if base_url.endswith("/v1"):
             base_url = base_url[: -len("/v1")]
@@ -189,6 +210,7 @@ class OpenAICompatAdapter(LLMAdapter):
             resp = requests.post(
                 f"{self._base_url}/v1/chat/completions", json=payload,
                 headers=headers, timeout=self._request_timeout,
+                allow_redirects=False,  # podría llevar el código a otro sitio
             )
             response_status = getattr(resp, "status_code", None)
             diagnostics["http_status"] = response_status if isinstance(response_status, int) else None

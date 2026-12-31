@@ -98,7 +98,7 @@ def _body(name="read_code_snippet", arguments=None, finish_reason="tool_calls"):
 def _run_chain(monkeypatch, scope_dir, body):
     posts = []
 
-    def fake_post(url, *, json, headers, timeout):
+    def fake_post(url, *, json, headers, timeout, allow_redirects):
         posts.append({"url": url, "payload": json, "headers": headers, "timeout": timeout})
         return _Response(body)
 
@@ -109,7 +109,7 @@ def _run_chain(monkeypatch, scope_dir, body):
     tool = _FakeReadTool()
     scan_tool = _FakeScanTool()
     router = LFM3DecisionWorker(
-        base_url="http://offline.invalid", model="stub-model", max_tokens=128,
+        base_url="https://offline.invalid", model="stub-model", max_tokens=128,
     )
     agent = SecurityAgent(
         adapter=supervisor,
@@ -130,7 +130,7 @@ def test_real_adapter_router_and_supervisor_execute_one_valid_tool_and_return_re
     )
 
     assert len(posts) == 1
-    assert posts[0]["url"] == "http://offline.invalid/v1/chat/completions"
+    assert posts[0]["url"] == "https://offline.invalid/v1/chat/completions"
     sent_tools = posts[0]["payload"]["tools"]
     assert len(sent_tools) == 4
     assert {item["function"]["name"] for item in sent_tools} == {
