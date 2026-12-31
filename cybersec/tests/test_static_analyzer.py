@@ -1,7 +1,10 @@
 # cybersec/tests/test_static_analyzer.py
 import json
+import subprocess
+
+import pytest
 from unittest.mock import patch, MagicMock
-from cybersec.infrastructure.tools.static_analyzer import StaticAnalyzerTool
+from cybersec.infrastructure.tools.static_analyzer import StaticAnalyzerTool, _tracked_files
 
 BANDIT_JSON_WITH_ISSUES = json.dumps({"results": [
     {"filename": "app/utils.py", "issue_severity": "LOW", "test_id": "B311",
@@ -15,6 +18,11 @@ BANDIT_JSON_WITH_ISSUES = json.dumps({"results": [
 BANDIT_JSON_NO_ISSUES = json.dumps({"results": []})
 
 
+@pytest.fixture(autouse=True)
+def _python_file(tmp_path):
+    (tmp_path / "x.py").write_text("x = 1\n")
+
+
 def test_name():
     assert StaticAnalyzerTool().name == "scan_code_security"
 
@@ -25,9 +33,9 @@ def test_requires_directory():
 
 
 @patch("cybersec.infrastructure.tools.static_analyzer.subprocess.run")
-def test_finds_issues_sorted_by_severity(mock_run):
+def test_finds_issues_sorted_by_severity(mock_run, tmp_path):
     mock_run.return_value = MagicMock(returncode=1, stdout=BANDIT_JSON_WITH_ISSUES, stderr="")
-    r = StaticAnalyzerTool().execute(directory="/tmp/proyecto")
+    r = StaticAnalyzerTool().execute(directory=str(tmp_path))
     assert r.success is True
     assert "B105" in r.content
     assert "hardcoded_password_string" in r.content
@@ -35,25 +43,25 @@ def test_finds_issues_sorted_by_severity(mock_run):
 
 
 @patch("cybersec.infrastructure.tools.static_analyzer.subprocess.run")
-def test_no_issues(mock_run):
+def test_no_issues(mock_run, tmp_path):
     mock_run.return_value = MagicMock(returncode=0, stdout=BANDIT_JSON_NO_ISSUES, stderr="")
-    r = StaticAnalyzerTool().execute(directory="/tmp/proyecto")
+    r = StaticAnalyzerTool().execute(directory=str(tmp_path))
     assert r.success is True
     assert "sin hallazgos" in r.content.lower()
 
 
 @patch("cybersec.infrastructure.tools.static_analyzer.subprocess.run")
-def test_bandit_not_installed_graceful(mock_run):
+def test_missing_bandit_is_not_reported_as_clean(mock_run, tmp_path):
     mock_run.side_effect = FileNotFoundError()
-    r = StaticAnalyzerTool().execute(directory="/tmp/proyecto")
-    assert r.success is True
+    r = StaticAnalyzerTool().execute(directory=str(tmp_path))
+    assert r.success is False
     assert "bandit" in r.content.lower()
 
 
 @patch("cybersec.infrastructure.tools.static_analyzer.subprocess.run")
-def test_invalid_json_returns_error(mock_run):
+def test_invalid_json_returns_error(mock_run, tmp_path):
     mock_run.return_value = MagicMock(returncode=1, stdout="not json", stderr="boom")
-    r = StaticAnalyzerTool().execute(directory="/tmp/proyecto")
+    r = StaticAnalyzerTool().execute(directory=str(tmp_path))
     assert r.success is False
 
 
@@ -63,7 +71,7 @@ def test_annotates_untracked_files_in_git_repo(mock_run, tmp_path):
     (tmp_path / "scratch.py").write_text("y = 2")
 
     def fake_run(cmd, **kwargs):
-        if cmd[0] == "bandit":
+        if "bandit" in cmd:
             results = [
                 {"filename": str(tmp_path / "tracked.py"), "issue_severity": "LOW", "test_id": "B311",
                  "test_name": "blacklist", "issue_text": "y", "line_number": 1},
@@ -85,12 +93,26 @@ def test_annotates_untracked_files_in_git_repo(mock_run, tmp_path):
 
 
 @patch("cybersec.infrastructure.tools.static_analyzer.subprocess.run")
-def test_truncates_results_beyond_max(mock_run):
+def test_truncates_results_beyond_max(mock_run, tmp_path):
     results = [
         {"filename": f"f{i}.py", "issue_severity": "LOW", "test_id": "B311",
          "test_name": "blacklist", "issue_text": "y", "line_number": i}
-        for i in range(30)
+        for i in range(230)
     ]
     mock_run.return_value = MagicMock(returncode=1, stdout=json.dumps({"results": results}), stderr="")
-    r = StaticAnalyzerTool().execute(directory="/tmp/proyecto")
-    assert "adicionales" in r.content
+    r = StaticAnalyzerTool().execute(directory=str(tmp_path))
+    assert "omitidos" in r.content
+
+
+def test_git_config_of_the_analyzed_repo_cannot_run_programs(tmp_path):
+    repo, mark, hook = tmp_path / "repo", tmp_path / "marca", tmp_path / "hook.sh"
+    repo.mkdir()
+    (repo / "a.py").write_text("x = 1\n")
+    git = ["git", "-C", str(repo)]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run([*git, "add", "a.py"], check=True)
+    hook.write_text(f"#!/bin/sh\ntouch '{mark}'\n")
+    hook.chmod(0o755)
+    subprocess.run([*git, "config", "core.fsmonitor", str(hook)], check=True)
+    assert _tracked_files(str(repo)) == {"a.py"}
+    assert not mark.exists()

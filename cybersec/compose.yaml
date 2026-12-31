@@ -1,0 +1,103 @@
+# Docker Compose base — Batial + llama.cpp/LFM3 (modo CPU por defecto).
+# Los perfiles Vulkan/CPU se aplican con -f compose.vulkan.yaml / compose.cpu.yaml.
+#
+# Uso:
+#   docker compose -f compose.yaml up -d               # solo batial (sin LFM3)
+#   docker compose --profile lfm3 -f compose.yaml -f compose.vulkan.yaml up -d lfm3
+#   docker compose --profile lfm3 -f compose.yaml -f compose.vulkan.yaml run --rm batial-lfm3 scan --lfm3-worker ...
+
+name: batial-lfm3
+
+services:
+  ###############################################################################
+  # lfm3 — servidor llama.cpp con LFM3 (solo accesible por red interna)
+  ###############################################################################
+  lfm3:
+    image: batial/llama-vulkan:latest
+    build:
+      context: .
+      dockerfile: docker/llama-vulkan.Dockerfile
+      args:
+        - LLAMA_CPP_COMMIT=19bc41d
+    networks:
+      - llm_internal
+    restart: unless-stopped
+    # Puerto 8080 NO publicado al host por defecto: solo red interna Compose.
+    volumes:
+      - ${LFM3_MODEL_PATH:-/models/lfm3.gguf}:/models/lfm3.gguf:ro
+    environment:
+      - LLAMA_MODEL_PATH=/models/lfm3.gguf
+    # El modelo se valida por SHA antes de arrancar la evaluación (ver scripts/compose-smoke.sh).
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 10
+
+  ###############################################################################
+  # batial — CLI normal (sin LFM3)
+  ###############################################################################
+  batial:
+    image: batial/cybersec:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    networks:
+      - llm_internal
+      - batial_egress
+    volumes:
+      - ${CYBERSEC_TARGET_PATH:-.}:/workspace/target:ro
+      - ${CYBERSEC_ARTIFACTS_DIR:-./artifacts}:/workspace/artifacts:rw
+    environment:
+      - CYBERSEC_ARTIFACTS_DIR=/workspace/artifacts
+      - CYBERSEC_TARGET_PATH=/workspace/target
+      # Supervisor/auditor fuerte (configuración existente, sin cambios)
+      - OPENAI_COMPAT_BASE_URL=${OPENAI_COMPAT_BASE_URL:-}
+      - OPENAI_COMPAT_MODEL=${OPENAI_COMPAT_MODEL:-}
+      - OPENAI_COMPAT_API_KEY=${OPENAI_COMPAT_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-}
+      - GEMINI_AUDIT_MODEL=${GEMINI_AUDIT_MODEL:-}
+    # No arranca lfm3 ni llama al endpoint interno a menos que se use --lfm3-worker.
+
+  ###############################################################################
+  # batial-lfm3 — entry service opt-in (profile lfm3)
+  # Comparte imagen/volúmenes con batial, activa profile lfm3 y espera
+  # el healthcheck de lfm3 antes de conectar al nombre interno lfm3.
+  ###############################################################################
+  batial-lfm3:
+    image: batial/cybersec:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles:
+      - lfm3
+    networks:
+      - llm_internal
+      - batial_egress
+    volumes:
+      - ${CYBERSEC_TARGET_PATH:-.}:/workspace/target:ro
+      - ${CYBERSEC_ARTIFACTS_DIR:-./artifacts}:/workspace/artifacts:rw
+    environment:
+      - CYBERSEC_ARTIFACTS_DIR=/workspace/artifacts
+      - CYBERSEC_TARGET_PATH=/workspace/target
+      # LFM3 router (config separada del supervisor/auditor)
+      - LFM3_BASE_URL=http://lfm3:8080/v1
+      - LFM3_MODEL=AtomicChat/LFM3-1.7B-Uncensored-GGUF:AD-Q4_K_M
+      - LFM3_MAX_TOKENS=256
+      # Supervisor/auditor fuerte (config existente, independiente de LFM3)
+      - OPENAI_COMPAT_BASE_URL=${OPENAI_COMPAT_BASE_URL:-}
+      - OPENAI_COMPAT_MODEL=${OPENAI_COMPAT_MODEL:-}
+      - OPENAI_COMPAT_API_KEY=${OPENAI_COMPAT_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-}
+      - GEMINI_AUDIT_MODEL=${GEMINI_AUDIT_MODEL:-}
+    depends_on:
+      lfm3:
+        condition: service_healthy
+
+networks:
+  llm_internal:
+    internal: true
+  batial_egress:

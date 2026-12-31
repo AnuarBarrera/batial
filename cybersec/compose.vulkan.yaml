@@ -1,0 +1,22 @@
+# Override Vulkan para llama.cpp (Intel HD Graphics 530 / Vulkan0).
+# Uso: docker compose --profile lfm3 -f compose.yaml -f compose.vulkan.yaml ...
+#
+# Mapea /dev/dri/renderD128 y grupos render/video, y pasa flags Vulkan a llama-server.
+
+services:
+  lfm3:
+    device_cgroup_rules:
+      - 'c 226:* rwm'
+    group_add:
+      - render
+      - video
+    volumes:
+      - /dev/dri:/dev/dri:ro
+    environment:
+      - LLAMA_VULKAN_DEVICE=Vulkan0
+    command: ["--host", "0.0.0.0", "--port", "8080", "--model", "/models/lfm3.gguf", "--ctx-size", "4096", "--temp", "0",
+              "--n-predict", "256", "--jinja", "--reasoning", "off",
+              "--device", "Vulkan0", "--n-gpu-layers", "99"]
+  batial-lfm3:
+    environment:
+      LFM3_RUNTIME: vulkan

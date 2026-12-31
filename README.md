@@ -1,5 +1,7 @@
 # Agente de Ciberseguridad con IA
 
+> Estado actual, reglas de desarrollo, deuda técnica y siguientes pasos: [AGENTS.md](AGENTS.md).
+
 CLI standalone en Python que analiza el estado de seguridad de un servidor Linux, orquesta un loop agéntico con LLM y genera un reporte estructurado de vulnerabilidades — enviado por email al terminar.
 
 ---
@@ -18,9 +20,9 @@ Usuario define scope → LLM decide tools → Tools corren en local → LLM gene
 |---|---|
 | `scan_ports` | Wrapper de nmap — top 1000 puertos TCP, detecta servicios sensibles expuestos (MySQL, Redis, VNC, etc.) |
 | `analyze_logs` | Parsea auth.log, syslog, nginx/apache — detecta brute force SSH, IPs repetidas, errores 5xx |
-| `check_dependencies` | Verifica paquetes pip/npm contra CVEs conocidos con `pip-audit` y `npm audit`, escopado a los manifiestos (`requirements*.txt`, `package.json`) encontrados dentro de `--code-dir` — nunca al entorno del propio escáner |
+| `check_dependencies` | Verifica paquetes pip (OSV.dev) y npm (`npm audit`) contra CVEs conocidos, escopado a los manifiestos (`requirements*.txt`, `package.json`) encontrados dentro de `--code-dir` — nunca al entorno del propio escáner |
 | `list_code_files` | Lista archivos de código en un directorio (recursivo, excluye .git/node_modules/venv/.superpowers/etc.) |
-| `read_code_snippet` | Lee archivos de código fuente (.py, .js, .ts, .go, .sh, .env, .yaml…) para análisis estático |
+| `read_code_snippet` | Lee archivos de código fuente (.py, .js, .ts, .go, .sh, .env, .yaml…) y Dockerfile, con los secretos detectados ocultos |
 | `check_configs` | Revisa sshd_config, permisos de /etc/passwd y /etc/shadow, estado del firewall (ufw/iptables) |
 | `scan_code_security` | Análisis estático determinista con `bandit` — secretos hardcodeados, funciones peligrosas (eval/exec, shell=True), criptografía débil, SQL injection, etc. Marca los hallazgos en archivos no trackeados en git (scratch/gitignorados) |
 | `note_context` | El LLM la usa para anotar hechos de arquitectura/entorno descubiertos durante el análisis (Docker vs. microservicios, dev vs. producción) que deberían influir en hallazgos y parches posteriores |
@@ -37,9 +39,9 @@ cybersec/
 │   │                         # y PatchProposer (Fase 2a — propuesta de parche)
 │   └── infrastructure/
 │       ├── adapters/         # GeminiAdapter, OpenAICompatAdapter, AnthropicVertexAdapter
-│       ├── tools/            # Las 8 herramientas de análisis
+│       ├── tools/            # Herramientas de análisis
 │       └── notifiers/        # MailgunNotifier (email)
-├── tests/                    # 259 tests con pytest
+├── tests/                    # Pruebas con pytest
 ├── .env.example
 ├── requirements.txt
 └── pytest.ini
@@ -72,8 +74,9 @@ El contenido de esos archivos se inyecta como texto plano al final del prompt in
 
 El LLM decide los argumentos de cada tool call de forma autónoma dentro del loop agéntico — eso significa que un archivo hostil dentro del código analizado (prompt injection indirecto) podría, en teoría, instruir al modelo a leer archivos fuera de scope o manipular el escaneo de red. El prompt no es un límite de seguridad; estas dos validaciones sí lo son:
 
-- **`read_code_snippet` / `list_code_files`** solo pueden leer/listar rutas dentro de `--code-dir`. `SecurityAgent` inyecta el directorio de scope en cada llamada — sobrescribiendo cualquier valor que el propio LLM intente pasar — y ambas tools rechazan cualquier ruta que no resuelva dentro de ese directorio.
-- **`scan_ports`** valida que `host` sea un hostname/IP/CIDR/IPv6 válido antes de construir el comando de nmap, evitando argument injection (`--script=vuln`, `-oN /ruta/archivo`) si el valor llega manipulado.
+- **`read_code_snippet` / `list_code_files`** solo pueden leer/listar rutas dentro de `--code-dir`. `scan_code_security` tampoco sigue enlaces fuera de él. `SecurityAgent` inyecta el directorio de scope en cada llamada — sobrescribiendo cualquier valor que el propio LLM intente pasar — y ambas tools rechazan cualquier ruta que no resuelva dentro de ese directorio.
+- **`scan_ports`** valida que `host` sea un hostname/IP/CIDR/IPv6 válido antes de construir el comando de nmap, evitando argument injection (`--script=vuln`, `-oN /ruta/archivo`), y siempre usa el `--host` indicado por quien ejecuta.
+- **`scan_ports` y `check_configs`** solo se ejecutan si se pidió ese análisis (`--type network`, `--type config`).
 
 ---
 
@@ -98,7 +101,7 @@ python3 -m cybersec scan --code-dir /ruta/proyecto --propose-patches
 
 - Python 3.10+
 - `nmap` instalado en el sistema (`sudo apt install nmap`)
-- `pip-audit` para análisis de dependencias Python (`pip install pip-audit`)
+- `pip-audit`, opcional: solo para revisar los paquetes ya instalados cuando no se indica `--code-dir`
 - `bandit` para análisis estático de código Python (incluido en `requirements.txt`)
 
 ---
@@ -123,14 +126,14 @@ Copia `.env.example` a `.env` y completa los valores según el adaptador que qui
 ```env
 # LLM — Gemini (API directa)
 GEMINI_API_KEY=tu_api_key
-GEMINI_MODEL=gemini-2.5-flash
-GEMINI_AUDIT_MODEL=gemini-2.5-pro
+GEMINI_MODEL=gemini-3.1-flash-lite
+GEMINI_AUDIT_MODEL=gemini-3.1-flash-lite
 
 # LLM — Vertex AI (GCP, Gemini o Claude)
 GOOGLE_CLOUD_PROJECT=tu-proyecto-gcp
-GOOGLE_CLOUD_LOCATION=us-central1
-GEMINI_VERTEX_MODEL=gemini-2.5-pro
-GEMINI_VERTEX_AUDIT_MODEL=gemini-2.5-pro
+GOOGLE_CLOUD_LOCATION=global
+GEMINI_VERTEX_MODEL=gemini-4-neon
+GEMINI_VERTEX_AUDIT_MODEL=gemini-4-neon
 
 # LLM — Claude vía Vertex AI
 ANTHROPIC_VERTEX_PROJECT=tu-proyecto-gcp
@@ -138,8 +141,9 @@ ANTHROPIC_VERTEX_REGION=us-east5
 ANTHROPIC_VERTEX_MODEL=claude-sonnet-4-5
 
 # LLM — OpenAI-compatible (vLLM propio, Ollama, Groq, Together, OpenRouter…)
-OPENAI_COMPAT_BASE_URL=http://tu-servidor:8000
-OPENAI_COMPAT_MODEL=Qwen/Qwen2.5-Coder-14B-Instruct
+# http:// solo se acepta en este equipo o en la red local; fuera de ahí, https://
+OPENAI_COMPAT_BASE_URL=https://openrouter.ai/api
+OPENAI_COMPAT_MODEL=meta/muse-ember-1.1
 OPENAI_COMPAT_API_KEY=
 
 # Email — Mailgun
@@ -179,7 +183,10 @@ python3 -m cybersec scan --verbose --adapter vertex --model gemini-2.5-pro \
 python3 -m cybersec scan --trace-dir /tmp/cybersec-traces --host 192.168.1.10
 
 # Fase 2a: generar propuestas de parche además del diagnóstico
-python3 -m cybersec scan --code-dir /ruta/proyecto --propose-patches --patch-dir ./patches
+python3 -m cybersec scan --code-dir /ruta/proyecto --propose-patches
+
+# API gratuita de Gemini: respeta los límites por minuto del plan
+python3 -m cybersec scan --code-dir /ruta/proyecto --max-rpm 15 --max-tpm 250000
 ```
 
 ### Opciones del comando `scan`
@@ -189,7 +196,7 @@ python3 -m cybersec scan --code-dir /ruta/proyecto --propose-patches --patch-dir
 | `--host` | `localhost` | IP o hostname a analizar |
 | `--log` | — | Ruta a archivo de log (repetible) |
 | `--code-dir` | — | Directorio de código para análisis estático |
-| `--type` | todos | `network`, `logs`, `deps`, `code`, `config` (repetible) |
+| `--type` | todos (`code` solo con `--code-dir`) | `network`, `logs`, `deps`, `code`, `config` (repetible) |
 | `--email` | — | Email para recibir el reporte por Mailgun |
 | `--adapter` | `gemini` | `gemini`, `vertex`, `anthropic-vertex`, `openai` |
 | `--model` | según adapter | Override del modelo configurado en `.env` |
@@ -198,9 +205,11 @@ python3 -m cybersec scan --code-dir /ruta/proyecto --propose-patches --patch-dir
 | `--max-iterations` | `15` | Límite de iteraciones del loop agéntico |
 | `--verbose` | off | Muestra herramientas por iteración en lugar de barra de progreso |
 | `--trace-dir` | — | Directorio donde guardar un trace JSONL de la corrida |
-| `--exceptions-file` | — | Archivo `.md` con hallazgos aceptados a nivel de host (puertos, infra) |
+| `--max-rpm` / `--max-tpm` | — | Peticiones y tokens por minuto de tu plan; si hace falta, espera entre llamadas |
+| `--exceptions-file` | — | Archivo `.md` con hallazgos aceptados |
 | `--propose-patches` | off | Genera propuestas de parche (Fase 2a) para hallazgos con archivo identificado. Requiere `--code-dir` |
-| `--patch-dir` | `./patches` | Directorio donde guardar los `.patch` generados (solo con `--propose-patches`) |
+| `--patch-dir` | `~/.local/state/batial/patches/…` | Dónde guardar los `.patch`. Debe estar fuera de `--code-dir` |
+| `--validate-patches` | off | Prueba cada parche en un contenedor (Fase 2b). Ver [cybersec/README.md](cybersec/README.md) |
 
 ### Modo verbose
 
@@ -221,37 +230,22 @@ Con `--verbose` se muestra en tiempo real qué explora el agente en cada iteraci
 
 El agente distingue entre hallazgos que requieren acción y hallazgos que han sido revisados y aceptados conscientemente (deuda técnica, decisiones de arquitectura, limitaciones del MVP). Los aceptados aparecen en el reporte en una sección separada, excluidos de PRÓXIMOS PASOS, y no cuentan en el resumen ejecutivo.
 
-Se soportan dos fuentes que se fusionan en cada scan:
+Viven en un archivo Markdown que indicas tú con `--exceptions-file`. Un `.cybersec-exceptions.md` dentro del repositorio analizado se ignora, con aviso: un repo no puede aceptar sus propios hallazgos. Si confías en él, indícalo en esa opción.
 
-**1. Excepciones del proyecto** — viven en el repositorio analizado:
-
-```bash
-# {code-dir}/.cybersec-exceptions.md
-## CSP con unsafe-inline y unsafe-eval
-**Razón:** Los templates Django usan scripts inline — refactorización pendiente Fase 2.
-
-## DNS Rebinding TOCTOU en WebScraper
-**Razón:** Requiere DNS malicioso con TTL bajo + timing exacto. Complejidad alta, aceptado para MVP.
-```
-
-Se detectan automáticamente si el archivo existe en `--code-dir`. No requieren ningún flag adicional.
-
-**2. Excepciones de host** — independientes del código analizado, para puertos o configuración de infraestructura que aplica al servidor:
-
-```bash
+```markdown
 # ~/.cybersec-host.md  (o cualquier ruta)
 ## Puerto 8000 expuesto
 **Razón:** Servicio de desarrollo interno en red LAN — no accesible desde internet.
 
-## Puerto 5678 (n8n)
-**Razón:** Herramienta interna de automatización, acceso restringido a la red local.
+## CSP con unsafe-inline y unsafe-eval
+**Razón:** Los templates Django usan scripts inline — refactorización pendiente.
 ```
 
 ```bash
 python3 -m cybersec scan --exceptions-file ~/.cybersec-host.md ...
 ```
 
-El formato es Markdown libre — el agente hace el matching semántico, no por cadena exacta.
+Escribe cada excepción con su título y su razón. Batial solo da por aceptado un hallazgo si la razón aparece textualmente en una excepción que trate de lo mismo; si no, sigue activo.
 
 En el reporte los hallazgos aceptados aparecen así:
 
@@ -271,7 +265,7 @@ HALLAZGOS ACEPTADOS
 
 Si el directorio analizado contiene archivos de contexto para agentes de IA (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, `memory.md`), el agente los lee durante el análisis para entender la arquitectura del proyecto, decisiones de diseño y deuda técnica conocida. Esto reduce falsos positivos sin configuración adicional — el agente llega informado sobre por qué ciertas cosas son como son.
 
-No requiere ninguna acción: si el archivo existe en `--code-dir`, el agente lo encontrará y lo leerá. También puedes añadir una sección `## Vulnerabilidades de Seguridad Aceptadas` directamente en tu `CLAUDE.md` para combinar contexto y excepciones en un solo archivo.
+No requiere ninguna acción: si el archivo existe en `--code-dir`, el agente lo encontrará y lo leerá.
 
 ### Resumen de tokens y costo
 
@@ -293,13 +287,13 @@ Costo estimado por modelo:
 
 ### Fase 2a — Propuesta de parche
 
-Con `--propose-patches`, el agente genera además un diff propuesto y una explicación en lenguaje no técnico para cada hallazgo que apunte a un archivo concreto dentro de `--code-dir`. **Nunca aplica nada automáticamente** — solo propone, el humano decide si lo aplica. Aplicar el parche en sandbox, correr tests y re-escanear antes de aprobar es Fase 2b (ver Roadmap).
+Con `--propose-patches`, el agente genera además un diff propuesto y una explicación en lenguaje no técnico para cada hallazgo que apunte a un archivo concreto dentro de `--code-dir`. **Nunca aplica nada automáticamente** — solo propone, el humano decide si lo aplica. Con `--validate-patches` (Fase 2b) además lo prueba en un contenedor aislado.
 
 ```bash
-python3 -m cybersec scan --code-dir /ruta/proyecto --propose-patches --patch-dir ./patches
+python3 -m cybersec scan --code-dir /ruta/proyecto --propose-patches
 ```
 
-- Cada parche se guarda como `.patch` aplicable con `git apply <archivo>` en `--patch-dir` (default `./patches`).
+- Cada parche se guarda como `.patch` aplicable con `git apply <archivo>` en `--patch-dir`, siempre fuera del proyecto: un parche puede contener el secreto que elimina.
 - El reporte incluye una sección `PARCHES PROPUESTOS` con el diff completo, la explicación y la ruta donde se guardó.
 - Solo reciben parche los hallazgos con un archivo identificado por el LLM y que no estén formalmente aceptados — hallazgos de red o logs quedan fuera de alcance (Fase 2 no toca infraestructura, solo código).
 - Un fallo generando el parche de un hallazgo puntual (archivo no encontrado, respuesta inválida del LLM) nunca afecta a los demás — cada propuesta es independiente.
@@ -312,7 +306,7 @@ PARCHES PROPUESTOS
 ----------------------------------------
   [F001] Almacenamiento de contraseñas en texto plano durante el registro
   Archivo: core/tenant_management/services/auth_service.py
-  Guardado en: patches/F001-almacenamiento-de-contrase-as-en-texto-p.patch
+  Guardado en: ~/.local/state/batial/patches/mi-proyecto-1a2b3c4d/F001-almacenamiento-de-contrase-as-en-texto-p.patch
 
   Explicación: Se modificó el proceso de registro para que la contraseña
   se encripte de forma segura (hash) antes de guardarse...
@@ -324,7 +318,7 @@ PARCHES PROPUESTOS
   +                'password': make_password(password),
 ```
 
-Validado contra proyectos reales: los parches generados aplican limpio con `git apply --check`. La validación automática de que el parche resuelve el hallazgo (tests + re-scan) es explícitamente Fase 2b — Fase 2a solo propone.
+Validado contra proyectos reales: los parches generados aplican limpio con `git apply --check`. La validación automática (tests y re-escaneo) es la Fase 2b.
 
 ### Formato del reporte
 
@@ -360,7 +354,7 @@ source venv/bin/activate
 pytest -v
 ```
 
-259 tests cubriendo domain, tools, adapters, agent loop, pre-fetch, notas de contexto, reporte y generación de parches (Fase 2a).
+Cubren domain, tools, adapters, agent loop, redacción de secretos, confinamiento, `review`, reporte y parches (Fases 2a y 2b).
 
 ---
 
@@ -393,7 +387,7 @@ Apunta a cualquier servidor con endpoint `/v1/chat/completions`: vLLM propio en 
 ```bash
 # Ejemplo con OpenRouter
 OPENAI_COMPAT_BASE_URL=https://openrouter.ai/api
-OPENAI_COMPAT_MODEL=anthropic/claude-3.5-sonnet
+OPENAI_COMPAT_MODEL=meta/muse-ember-1.1
 OPENAI_COMPAT_API_KEY=sk-or-...
 
 python3 -m cybersec scan --adapter openai --code-dir /ruta/proyecto
@@ -411,7 +405,7 @@ python3 -m cybersec scan --adapter openai --code-dir /ruta/proyecto
 |---|---|---|
 | **Fase 1 — Diagnóstico** | ✅ Completa | CLI que analiza y reporta vulnerabilidades reales |
 | **Fase 2a — Propuesta de parche** | ✅ Completa | El agente genera un diff propuesto + explicación por hallazgo; el humano decide si lo aplica |
-| **Fase 2b — Sandbox + tests** | Planeada | Aplica el parche en un entorno aislado, corre tests y re-escanea antes de pedir aprobación |
+| **Fase 2b — Sandbox + tests** | ✅ Completa | Aplica el parche en un entorno aislado, corre tests y re-escanea antes de pedir aprobación |
 | **Fase 2c — Aplicación autónoma** | Planeada | Aplica el parche solo si los tests pasan, con rollback automático |
 | **Fase 3 — Monitoreo** | Planeada | Daemon 24/7 que detecta ataques en tiempo real y envía alertas |
 
@@ -421,10 +415,10 @@ python3 -m cybersec scan --adapter openai --code-dir /ruta/proyecto
 
 Fase 1 completa y validada en producción contra repositorios reales. El agente encuentra vulnerabilidades reales — confirmado corrigiendo los hallazgos y verificando que eran explotables: IP Spoofing vía X-Forwarded-For, IDOR sin autenticación, XXE en parseo de SVG generado por IA, Unrestricted File Upload, middlewares de rate limiting registrados en código pero no activos en `settings.py`, credenciales GCP montadas en Docker, y más.
 
-Fase 2a (propuesta de parche) completa y validada contra el mismo tipo de proyectos reales: los diffs generados aplican limpio con `git apply --check` de forma consistente, incluyendo casos no triviales como evitar doble-hasheo de contraseñas en Django (`password=None` + asignación directa del hash + `save()`, en vez de volver a hashear un valor que ya venía hasheado). Criterio de graduación a Fase 2b: métricas de precision/recall medidas contra la suite de validación, no solo que el diff aplique.
+Fase 2a (propuesta de parche) completa y validada contra el mismo tipo de proyectos reales: los diffs generados aplican limpio con `git apply --check` de forma consistente, incluyendo casos no triviales como evitar doble-hasheo de contraseñas en Django (`password=None` + asignación directa del hash + `save()`, en vez de volver a hashear un valor que ya venía hasheado). Antes de la Fase 2c hacen falta métricas de precision/recall medidas contra una suite de validación, no solo que el diff aplique.
 
 El explorador corre con `temperature=0.0`/`top_k=1` por defecto (validado empíricamente: reduce la varianza de hallazgos entre corridas frente al muestreo por defecto del modelo, aunque no la elimina del todo — el techo de determinismo real de las APIs de LLM alojadas parece estar ahí).
 
-Resultados típicos: 4-10 hallazgos por corrida según el proyecto, ~220-420K tokens con gemini-3.5-flash/gemini-3.1-pro-preview (~$0.02-0.03 USD/scan), 5-9 iteraciones de las 15 disponibles. 259/259 tests pasando.
+Los resultados y costos medidos por modelo están en [AGENTS.md](AGENTS.md).
 
 Validado además con un ciclo de auditoría externa: una corrida real con `check_dependencies` sin escopar a `--code-dir` mezcló paquetes npm/pip de otro proyecto del mismo host con los del target — corregido escopando la tool a los manifiestos dentro de `--code-dir`. La corrida siguiente contra el mismo proyecto dio 8/8 hallazgos de dependencias reales (confirmados reconstruyendo la imagen Docker desde cero y corriendo la suite completa del proyecto analizado), sin contaminación cruzada.

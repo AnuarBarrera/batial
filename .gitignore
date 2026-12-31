@@ -25,3 +25,23 @@ PRD-agente-ciberseguridad.md
 
 # Scratch de subagent-driven-development (ledger de progreso, no para el repo)
 .superpowers/
+
+# --- Modelo LFM3 (GGUF) — nunca en Git ni imágenes ---
+models/
+*.gguf
+*.bin
+# Tarball de llama.cpp usado solo para construir la imagen; no es código del repo.
+cybersec/docker/llama-19bc41d.tar.gz
+
+# --- Artifacts y trazas de runtime (fuera del target) ---
+artifacts/
+traces/
+*.jsonl
+# Casos del benchmark LFM3 (deben ser versionados para reproducibilidad)
+!cybersec/benchmarks/lfm3-router/cases.jsonl
+!cybersec/benchmarks/lfm3-router/cases-dev.jsonl
+!cybersec/benchmarks/lfm3-router/cases-heldout.jsonl
+*.trace
+
+# --- Env local de Compose ---
+cybersec/.env

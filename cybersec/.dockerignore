@@ -1,0 +1,36 @@
+# Git
+.git/
+.gitignore
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Entornos locales
+venv/
+.env
+
+# Modelos (GGUF) — nunca se copian al contexto de build ni a la image
+models/
+*.gguf
+*.bin
+
+# Artifacts y trazas de runtime
+artifacts/
+traces/
+*.jsonl
+*.trace
+
+# Documentación interna y scratch
+docs/superpowers/
+PRD-agente-ciberseguridad.md
+.superpowers/
+
+# Scan outputs locales
+resultados*.txt
+analiza_traces.sh

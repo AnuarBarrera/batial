@@ -2,7 +2,7 @@
 from cybersec.infrastructure.tools.registry import get_registry, get_tool, get_tool_schemas
 from cybersec.domain.tools import BaseTool
 
-EXPECTED_TOOLS = {"analyze_logs", "scan_ports", "check_dependencies", "read_code_snippet", "list_code_files", "check_configs", "scan_code_security"}
+EXPECTED_TOOLS = {"analyze_logs", "scan_ports", "check_dependencies", "lookup_dependency_advisories", "lookup_manifest_advisories", "read_code_snippet", "list_code_files", "check_configs", "scan_code_security"}
 
 def test_registry_has_all_tools():
     assert set(get_registry().keys()) == EXPECTED_TOOLS

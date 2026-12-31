@@ -47,7 +47,7 @@ def _check_permissions() -> list[str]:
     lines = []
     for path, expected, msg in SENSITIVE_FILES:
         p = Path(path)
-        if p.exists() and stat.S_IMODE(p.stat().st_mode) > expected:
+        if p.exists() and (stat.S_IMODE(p.stat().st_mode) & ~expected) != 0:
             lines.append(f"⚠️  {msg} (actual: {oct(stat.S_IMODE(p.stat().st_mode))})")
     return lines or ["✅ Permisos de archivos sensibles: OK"]
 

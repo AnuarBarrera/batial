@@ -342,13 +342,13 @@ def test_agent_traces_tool_result_with_metadata():
     )
     tracer = MagicMock()
     agent = SecurityAgent(adapter=adapter, tool_registry={"read_code_snippet": tool}, tracer=tracer)
-    agent.run(ScanScope("localhost"))
+    agent.run(ScanScope("localhost", code_directory="/tmp"))
 
     tracer.record.assert_any_call(
         "tool_result",
         iteration=1,
         name="read_code_snippet",
-        args={"file_path": "/tmp/auth_service.py"},
+        args={"file_path": "/tmp/auth_service.py", "code_directory": "/tmp"},
         success=True,
         metadata={"file_path": "/tmp/auth_service.py", "lines": 3, "truncated": False},
         content_length=len(content),
@@ -697,7 +697,7 @@ def test_agent_does_not_inject_code_directory_for_other_tools():
     tool.execute.assert_called_once_with()
 
 
-def test_agent_does_not_inject_code_directory_when_scope_has_none():
+def test_agent_refuses_to_read_code_when_scope_has_no_code_directory():
     adapter = _adapter(
         Message(role="assistant", content="", tool_calls=[
             {"name": "read_code_snippet", "args": {"file_path": "/tmp/proyecto/app.py"}},
@@ -707,7 +707,7 @@ def test_agent_does_not_inject_code_directory_when_scope_has_none():
     tool = _tool("read_code_snippet", "contenido")
     agent = SecurityAgent(adapter=adapter, tool_registry={"read_code_snippet": tool})
     agent.run(ScanScope("localhost"))
-    tool.execute.assert_called_once_with(file_path="/tmp/proyecto/app.py")
+    tool.execute.assert_not_called()
 
 
 def test_prefetch_scopes_list_and_read_calls_to_code_directory():
@@ -811,3 +811,264 @@ def test_agent_traces_note_context_tool_result():
     )
 
 
+# ---------------------------------------------------------------------------
+# Task 4: Baseline, supervisor fuerte y ejecución mediada por LFM3
+# ---------------------------------------------------------------------------
+
+
+def test_mandatory_baseline_runs_before_any_model_route():
+    """scan_code_security y check_dependencies corren antes del loop del modelo."""
+    scan_tool = _tool("scan_code_security", "bandit ok")
+    dep_tool = _tool("check_dependencies", "npm audit ok")
+    adapter = _adapter(Message(role="assistant", content="Sistema seguro."))
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={"scan_code_security": scan_tool, "check_dependencies": dep_tool},
+    )
+    agent.run(ScanScope("localhost", code_directory="/tmp/proyecto", analysis_types=["code", "deps"]))
+    scan_tool.execute.assert_called_once()
+    dep_tool.execute.assert_called_once()
+    # El loop del modelo no se invoca si el adapter responde sin tool calls
+    assert adapter.chat.call_count == 2  # initial + final/audit
+
+
+def test_baseline_respects_requested_analysis_types():
+    """Baseline solo corre para los tipos solicitados."""
+    scan_tool = _tool("scan_code_security", "ok")
+    dep_tool = _tool("check_dependencies", "ok")
+    adapter = _adapter(Message(role="assistant", content="Sistema seguro."))
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={"scan_code_security": scan_tool, "check_dependencies": dep_tool},
+    )
+    agent.run(ScanScope("localhost", code_directory="/tmp/proyecto", analysis_types=["code"]))
+    scan_tool.execute.assert_called_once()
+    dep_tool.execute.assert_not_called()
+
+
+def test_supervisor_request_is_routed_by_lfm3_then_executed_once():
+    """request_evidence pasa por LFM3 y la tool se ejecuta una vez."""
+    from cybersec.application.lfm3_decision_worker import (
+        LFM3DecisionWorker, EvidenceRequest, RouteResult,
+    )
+
+    read_tool = _tool("read_code_snippet", "contenido de auth.py")
+
+    worker = MagicMock(spec=LFM3DecisionWorker)
+    worker.route.return_value = RouteResult(
+        status="tool_call",
+        tool_name="read_code_snippet",
+        arguments={"file_path": "/tmp/proyecto/auth.py", "code_directory": "/tmp/proyecto"},
+        reason="",
+        provider_metadata={},
+        latency_seconds=0.1,
+    )
+
+    adapter = _adapter(
+        Message(
+            role="assistant", content="",
+            tool_calls=[{"name": "request_evidence", "args": {
+                "request": "leer auth.py", "reason": "verificar autenticación"}}],
+        ),
+        Message(role="assistant", content="Reporte final."),
+    )
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={"read_code_snippet": read_tool},
+        tool_router=worker,
+    )
+    result, _ = agent.run(ScanScope("localhost", code_directory="/tmp/proyecto", analysis_types=["code"]))
+
+    worker.route.assert_called_once()
+    er = worker.route.call_args[0][0]
+    assert isinstance(er, EvidenceRequest)
+    assert er.request == "leer auth.py"
+    read_tool.execute.assert_called_once_with(
+        file_path="/tmp/proyecto/auth.py", code_directory="/tmp/proyecto"
+    )
+    assert "Reporte final" in result
+
+
+def test_tool_result_returns_to_supervisor_for_next_evidence_request():
+    """Dos ciclos: resultado de tool vuelve al supervisor, que pide más."""
+    from cybersec.application.lfm3_decision_worker import (
+        LFM3DecisionWorker, EvidenceRequest, RouteResult,
+    )
+
+    list_tool = _tool("list_code_files", "app.py\nauth.py")
+    read_tool = _tool("read_code_snippet", "contenido")
+
+    worker = MagicMock(spec=LFM3DecisionWorker)
+    worker.route.side_effect = [
+        RouteResult(
+            status="tool_call", tool_name="list_code_files",
+            arguments={"directory": "/tmp/proyecto", "code_directory": "/tmp/proyecto"},
+            reason="", provider_metadata={}, latency_seconds=0.1,
+        ),
+        RouteResult(
+            status="tool_call", tool_name="read_code_snippet",
+            arguments={"file_path": "/tmp/proyecto/auth.py", "code_directory": "/tmp/proyecto"},
+            reason="", provider_metadata={}, latency_seconds=0.1,
+        ),
+    ]
+
+    adapter = _adapter(
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "request_evidence", "args": {"request": "listar", "reason": "descubrir"}}]
+        ),
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "request_evidence", "args": {"request": "leer auth.py", "reason": "verificar"}}]
+        ),
+        Message(role="assistant", content="Reporte final."),
+        Message(role="assistant", content="Reporte auditado."),  # para la auditoría
+    )
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={"list_code_files": list_tool, "read_code_snippet": read_tool},
+        tool_router=worker,
+    )
+    result, _ = agent.run(ScanScope("localhost", code_directory="/tmp/proyecto", analysis_types=["code"]))
+
+    assert worker.route.call_count == 2
+    assert list_tool.execute.call_count >= 1
+    assert read_tool.execute.call_count >= 1
+    assert "Reporte" in result
+
+
+def test_lfm3_no_call_or_failure_marks_gap_and_supervisor_continues_or_escalates():
+    """no_tool o fallo del router → gap, no cobertura completa."""
+    from cybersec.application.lfm3_decision_worker import (
+        LFM3DecisionWorker, EvidenceRequest, RouteResult,
+    )
+
+    adapter = _adapter(
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "request_evidence", "args": {"request": "evidencia obligatoria", "reason": "necesaria"}}]
+        ),
+        Message(role="assistant", content="Reporte con gap."),
+    )
+
+    worker = MagicMock(spec=LFM3DecisionWorker)
+    worker.route.return_value = RouteResult(
+        status="no_tool",
+        reason="ninguna tool autorizada puede aportar esto",
+        provider_metadata={},
+        latency_seconds=0.1,
+    )
+
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={},
+        tool_router=worker,
+    )
+    result, _ = agent.run(ScanScope("localhost", analysis_types=["code"]))
+
+    worker.route.assert_called_once()
+    assert "Reporte con gap" in result
+
+
+def test_final_report_comes_from_strong_adapter_not_lfm3():
+    """El informe final lo genera el adapter fuerte, nunca LFM3."""
+    from cybersec.application.lfm3_decision_worker import (
+        LFM3DecisionWorker, RouteResult,
+    )
+
+    adapter = _adapter(
+        Message(role="assistant", content="Reporte del supervisor fuerte."),
+    )
+    worker = MagicMock(spec=LFM3DecisionWorker)
+    worker.route.return_value = RouteResult(
+        status="no_tool", reason="", provider_metadata={}, latency_seconds=0.1,
+    )
+
+    agent = SecurityAgent(
+        adapter=adapter,
+        audit_adapter=adapter,
+        tool_registry={},
+        tool_router=worker,
+    )
+    result, _ = agent.run(ScanScope("localhost"))
+
+    # LFM3 nunca generó el reporte final
+    worker.route.assert_not_called()
+    assert "Reporte del supervisor fuerte" in result
+
+
+def test_baseline_reaches_supervisor_in_the_user_turn_and_failure_is_a_gap():
+    """El baseline va en el primer turno de usuario y un fallo queda como cobertura incompleta.
+
+    El auditor puede reescribir el informe y borrar la sección; el resultado
+    final igual conserva el gap.
+    """
+    scan_tool = _tool("scan_code_security", "bandit ok")
+    dep_tool = MagicMock()
+    dep_tool.name = "check_dependencies"
+    dep_tool.execute.side_effect = RuntimeError("pip-audit ausente")
+    adapter = _adapter(
+        Message(role="assistant", content="SIN HALLAZGOS"),
+        Message(role="assistant", content="SIN HALLAZGOS"),
+    )
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={"scan_code_security": scan_tool, "check_dependencies": dep_tool},
+    )
+    result, _ = agent.run(
+        ScanScope("localhost", code_directory="/tmp/proyecto", analysis_types=["code", "deps"])
+    )
+    first_messages = adapter.chat.call_args_list[0][0][0]
+    assert first_messages[0].role == "user"
+    assert "bandit ok" in first_messages[0].content
+    assert "pip-audit ausente" in first_messages[0].content
+    assert all(message.role != "tool" for message in first_messages)
+    assert "## GAPS DE EVIDENCIA" in result
+    assert "Cobertura incompleta" in result
+    assert "check_dependencies" in result
+
+
+def test_lfm3_route_trace_exposes_model_runtime_schema_and_outcome():
+    """La traza de la decisión distingue modelo, runtime, schema, finish_reason y estado."""
+    from cybersec.application.lfm3_decision_worker import LFM3DecisionWorker, RouteResult
+
+    worker = MagicMock(spec=LFM3DecisionWorker)
+    worker.route.return_value = RouteResult(
+        status="no_tool",
+        reason="ninguna tool aplica",
+        provider_metadata={
+            "finish_reason": "stop",
+            "response_kind": "assistant_text",
+            "tool_schema_sha256": "abc123",
+            "model": "AtomicChat/LFM3-1.7B-Uncensored-GGUF:AD-Q4_K_M",
+            "runtime": "cpu",
+        },
+        latency_seconds=0.2,
+    )
+    adapter = _adapter(
+        Message(role="assistant", content="", tool_calls=[
+            {"name": "request_evidence", "args": {"request": "puertos", "reason": "no aplica"}}
+        ]),
+        Message(role="assistant", content="Informe."),
+        Message(role="assistant", content="Informe auditado."),
+    )
+    tracer = MagicMock()
+    agent = SecurityAgent(
+        adapter=adapter,
+        tool_registry={},
+        tool_router=worker,
+        tracer=tracer,
+    )
+    result, _ = agent.run(ScanScope("localhost", analysis_types=["code"]))
+    decision = next(
+        call for call in tracer.record.call_args_list
+        if call.args and call.args[0] == "lfm3_route_decision"
+    )
+    assert decision.kwargs["status"] == "no_tool"
+    assert decision.kwargs["finish_reason"] == "stop"
+    assert decision.kwargs["response_kind"] == "assistant_text"
+    assert decision.kwargs["schema_hash"] == "abc123"
+    assert decision.kwargs["model"] == "AtomicChat/LFM3-1.7B-Uncensored-GGUF:AD-Q4_K_M"
+    assert decision.kwargs["runtime"] == "cpu"
+    assert "## GAPS DE EVIDENCIA" in result
+    assert "ninguna tool aplica" in result
+
+
+# ---------------------------------------------------------------------------
