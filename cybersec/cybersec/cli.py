@@ -22,6 +22,8 @@ from cybersec.application.report import ReportGenerator, format_report_text
 from cybersec.application.review import MANUAL_SOURCES, SEVERITIES, ReviewEngine, ReviewState
 from cybersec.infrastructure.local_ranker import LocalRanker
 from cybersec.application.patcher import PatchProposer, write_patch_files
+from cybersec.application.patch_verifier import PatchVerifier
+from cybersec.infrastructure.container import ContainerRunner, SandboxUnavailable
 
 
 _COST_PER_1M = {
@@ -142,8 +144,17 @@ def cli():
 @click.option("--patch-dir", default=None,
               help="Directorio donde guardar los .patch generados. "
                    "Default: ./patches (solo si --propose-patches).")
+@click.option("--validate-patches", is_flag=True, default=False,
+              help="Prueba cada parche en un contenedor sin red y vuelve a escanear (Fase 2b). No aplica nada. "
+                   "Requiere --propose-patches, --sandbox-image y --test-cmd.")
+@click.option("--sandbox-image", default=None,
+              help="Imagen Docker local con las dependencias del proyecto ya instaladas.")
+@click.option("--test-cmd", default=None, help='Comando de pruebas. Ej: "python -m pytest -q"')
+@click.option("--test-timeout", default=600, show_default=True, type=click.IntRange(min=1),
+              help="Segundos máximos por cada ejecución de las pruebas.")
 def scan(host, logs, code_dir, types, email, adapter, model, audit_model, location,
-         trace_dir, max_iterations, verbose, lfm3_worker, exceptions_file, propose_patches, patch_dir):
+         trace_dir, max_iterations, verbose, lfm3_worker, exceptions_file, propose_patches, patch_dir,
+         validate_patches, sandbox_image, test_cmd, test_timeout):
     """Ejecuta un análisis de seguridad en el sistema."""
     warnings = check_preconditions()
     for warning in warnings:
@@ -153,6 +164,17 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
 
     if propose_patches and not code_dir:
         raise click.UsageError("--propose-patches requiere --code-dir")
+    sandbox = None
+    if validate_patches:
+        for option, value in (("--propose-patches", propose_patches), ("--sandbox-image", sandbox_image),
+                              ("--test-cmd", test_cmd)):
+            if not value:
+                raise click.UsageError(f"--validate-patches requiere {option}")
+        try:
+            sandbox = ContainerRunner(sandbox_image, test_cmd, timeout=test_timeout)
+            sandbox.check()
+        except (SandboxUnavailable, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
 
     scope = ScanScope(
         target_host=host,
@@ -258,6 +280,8 @@ def scan(host, logs, code_dir, types, email, adapter, model, audit_model, locati
         PatchProposer(patch_adapter, registry).propose_all(
             report.findings, code_dir, context_notes=context_notes_text,
         )
+        if sandbox:
+            PatchVerifier(code_dir, sandbox, on_progress=lambda step: click.echo(f"  {step}")).verify_all(report.findings)
         patch_paths = write_patch_files(report.findings, patch_dir or "./patches")
 
     report_text = format_report_text(report, patch_paths=patch_paths)

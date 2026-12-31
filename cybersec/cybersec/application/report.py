@@ -3,6 +3,7 @@ import logging
 import re
 from datetime import datetime
 from cybersec.domain.entities import Finding, ScanScope, SecurityReport
+from cybersec.infrastructure.redaction import redact
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,28 @@ def _extract_findings(text: str) -> tuple[str, list[Finding]]:
     return main_text, findings
 
 
+_STEP_TEXT = {"passed": "correcto", "failed": "falla", "rejected": "rechazado por seguridad",
+              "error": "no se pudo comprobar", "not_run": "no se ejecutó"}
+
+
+def _format_validation(finding: Finding) -> list[str]:
+    """Evidencia del sandbox. La decisión de aplicar el parche es de una persona."""
+    v = finding.validation
+    if v is None:
+        return []
+    lines = ["  Validación en sandbox: " + ("VERIFICADO, listo para tu revisión" if v.resolved else "NO VERIFICADO")]
+    for label, step in (("Aplicación", v.application), ("Pruebas", v.tests), ("Re-escaneo", v.rescan)):
+        lines.append(f"    {label}: {_STEP_TEXT[step.status]}")
+        # El final de la salida es donde las pruebas resumen; puede imprimir secretos.
+        detail = redact("x", step.detail).strip()[-600:]
+        lines += [f"      {line}" for line in detail.splitlines()]
+    if not v.original_intact:
+        lines.append("    ATENCIÓN: la copia de trabajo cambió durante la validación")
+    if finding.rollback_path:
+        lines.append(f"    Para deshacerlo: {finding.rollback_path}")
+    return [*lines, ""]
+
+
 def format_report_text(report: SecurityReport, patch_paths: dict[str, str] | None = None) -> str:
     now = report.generated_at or datetime.now()
     host = report.scope.target_host if report.scope else "desconocido"
@@ -130,6 +153,7 @@ def format_report_text(report: SecurityReport, patch_paths: dict[str, str] | Non
                 "",
                 f"  Explicación: {f.patch_explanation}",
                 "",
+                *_format_validation(f),
                 f.patch_preview or f.patch_diff,
                 "",
             ]

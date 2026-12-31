@@ -252,9 +252,15 @@ def write_patch_files(findings: list[Finding], patch_dir: str) -> dict[str, str]
     for finding in proposed:
         filename = f"{finding.id}-{_slugify(finding.title)}.patch"
         full_path = Path(patch_dir) / filename
-        content = finding.patch_diff
+        validated = finding.validation
+        # El diff validado conserva los saltos de línea reales del archivo.
+        content = (validated.patch_diff if validated else "") or finding.patch_diff
         if not content.endswith("\n"):
             content += "\n"
-        full_path.write_text(content, encoding="utf-8")
+        full_path.write_bytes(content.encode("utf-8", "surrogateescape"))
+        if validated and validated.rollback_diff:
+            rollback = full_path.with_suffix(".rollback.patch")
+            rollback.write_bytes(validated.rollback_diff.encode("utf-8", "surrogateescape"))
+            finding.rollback_path = str(rollback)
         paths[finding.id] = str(full_path)
     return paths

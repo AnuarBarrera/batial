@@ -126,3 +126,23 @@ python -m cybersec review-fix --code-dir /ruta/al/repo ID --by persona --note "q
 - **Qué hace d1-2B:** ordena la cola. Un puntaje bajo no da nada por revisado.
 - **Avance:** se guarda en `~/.local/state/batial/` (o en `CYBERSEC_ARTIFACTS_DIR/reviews`), nunca dentro del repo. Se puede interrumpir y continuar.
 - **Límites:** las dependencias se revisan con `scan --type deps`. La relación entre archivos se detecta por el nombre en los `import`, a un solo nivel. Fuera de Python no hay escáner de código local, solo búsqueda de secretos.
+
+## Validar parches en un contenedor (Fase 2b)
+
+```bash
+# Una vez: imagen solo con dependencias (este ejemplo es para el propio Batial)
+docker build -f docker/pruebas.Dockerfile -t batial/pruebas:latest .
+
+python -m cybersec scan --adapter vertex --type code --type deps --code-dir . \
+  --propose-patches --patch-dir /tmp/parches --validate-patches \
+  --sandbox-image batial/pruebas:latest \
+  --test-cmd "python -m pytest -q --ignore=tests/test_compose_config.py"
+```
+
+Cada parche se aplica a una copia; allí corren las pruebas, sin red, y se repite la herramienta que vio el
+hallazgo. El informe muestra la evidencia, el veredicto y el archivo para deshacerlo. **Nada se aplica al
+proyecto: lo decides tú.** Se ejecuta en el host, no desde el contenedor de Batial, que no tiene acceso a Docker.
+
+- Re-escaneo automático: Python (bandit) y `requirements*.txt` (OSV). El resto figura como «no se pudo comprobar».
+- Un cambio de versión en `requirements*.txt` se prueba con las dependencias que ya trae la imagen, no con las nuevas.
+- Si las pruebas ya fallaban sin el parche, el informe lo dice y no lo da por verificado.
